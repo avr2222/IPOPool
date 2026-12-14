@@ -644,12 +644,18 @@ var PoolMath = {
     catAllots.forEach(function(a){ out[a.id] = 0; });
     if (m.bonusTotal <= 0 || m.gross <= 0) return out;
     var eligible = catAllots.filter(function(a){ return a.status === 'allotted' && (a.gain || 0) > 0; });
+    if (!eligible.length) return out;
+    // Weight by positive gains only (matching panSolo): when a category has
+    // both winning and losing allotted PANs, dividing by net m.gross would
+    // exceed 100% across earlier winners and push the last winner negative.
+    var positiveGross = eligible.reduce(function(s, a){ return s + (a.gain || 0); }, 0);
+    if (positiveGross <= 0) return out;
     var sorted = eligible.slice().sort(function(a, b){ return String(a.id).localeCompare(String(b.id)); });
     var assigned = 0;
     sorted.forEach(function(a, i) {
       var share = (i === sorted.length - 1)
         ? m.bonusTotal - assigned
-        : Math.round(m.bonusTotal * (a.gain || 0) / m.gross);
+        : Math.round(m.bonusTotal * (a.gain || 0) / positiveGross);
       out[a.id] = share;
       assigned += share;
     });
@@ -1603,11 +1609,12 @@ function buildXirrLegs() {
   _allotments.forEach(function(a) {
     var ipo = _ipoById[a.ipo];
     var pan = _panById[a.pan];
-    if (!ipo || !pan || !ipo.lotValue) return;
-    var outDate = toDateOrNull(ipo.close) || toDateOrNull(ipo.open);
+    var lotVal = ipo ? (ipo.lotValue || deriveLotValue(ipo.lotSize, ipo.bandHigh)) : 0;
+    if (!ipo || !pan || !lotVal) return;
+    var outDate = parseLocalDate(ipo.close) || parseLocalDate(ipo.open);
     if (!outDate) return;
-    var amt = ipo.lotValue * (a.lots || 1);
-    var listedDate = toDateOrNull(ipo.listDate) || toDateOrNull(ipo.allotDate);
+    var amt = lotVal * (a.lots || 1);
+    var listedDate = parseLocalDate(ipo.listDate) || parseLocalDate(ipo.allotDate);
     var availDate = (listedDate && listedDate <= today) ? listedDate : today;
     // The capital for a funded application is put up by its funders, so split
     // the block (and its release) across them exactly as the pool share is
@@ -1627,38 +1634,36 @@ function buildXirrLegs() {
     if (!ipoAllots.length) return;
     var pool = _pools.find(function(p){ return p.ipo === ipo.id; });
 
-    var cats = {};
-    ipoAllots.forEach(function(a){ (cats[a.category] = cats[a.category] || []).push(a); });
-    Object.keys(cats).forEach(function(cat) {
-      var r = ratesForCategory(ipo.id, cat);
-      var panAmounts = PoolMath.panAmounts(cats[cat], r.stcg, r.brok, r.bonus);
-      var panBonuses = PoolMath.panBonuses(cats[cat], r.stcg, r.brok, r.bonus);
+    // Use the same SME-aware pool share and bonus math as buildFinalizePayload
+    // and computeMemberProfits/computePanProfits so XIRR reflects SME lot-split
+    // pooling and opt-outs accurately.
+    var poolAmts  = ipoPoolAmounts(ipo, ipoAllots);
+    var bonusAmts = ipoBonusAmounts(ipo, ipoAllots);
 
-      var settleDateFor = function(memberId) {
-        var s = pool && _settlements.find(function(x){ return x.pool === pool.id && x.member === memberId && x.category === cat; });
-        if (s && s.status === 'Paid') return toDateOrNull(s.date) || today;
-        return today;
-      };
+    var settleDateFor = function(memberId, category) {
+      var s = pool && _settlements.find(function(x){ return x.pool === pool.id && x.member === memberId && x.category === category; });
+      if (s && s.status === 'Paid') return parseLocalDate(s.date) || today;
+      return today;
+    };
 
-      cats[cat].forEach(function(a) {
-        var poolShare = panAmounts[a.id] || 0;
-        var bonusAmt  = panBonuses[a.id] || 0;
-        var hmid = panToMember(a.pan);
-        // Bonus stays with the holder PAN; the pool share is recognised by the
-        // funders (holder included), so each backer's own XIRR reflects the
-        // capital they put up and the profit they actually received.
-        if (bonusAmt) {
-          (contribByPan[a.pan] = contribByPan[a.pan] || []).push({ avail: settleDateFor(hmid), amount: bonusAmt, memberId: hmid });
-        }
-        if (poolShare) {
-          contributorSlices(a, poolShare, hmid).forEach(function(s) {
-            if (!s.amount) return;
-            var pid = s.pan || a.pan;
-            var mid = s.memberId != null ? s.memberId : panToMember(pid);
-            (contribByPan[pid] = contribByPan[pid] || []).push({ avail: settleDateFor(mid), amount: s.amount, memberId: mid });
-          });
-        }
-      });
+    ipoAllots.forEach(function(a) {
+      var poolShare = poolAmts[a.id] || 0;
+      var bonusAmt  = bonusAmts[a.id] || 0;
+      var hmid = panToMember(a.pan);
+      // Bonus stays with the holder PAN; the pool share is recognised by the
+      // funders (holder included), so each backer's own XIRR reflects the
+      // capital they put up and the profit they actually received.
+      if (bonusAmt) {
+        (contribByPan[a.pan] = contribByPan[a.pan] || []).push({ avail: settleDateFor(hmid, a.category), amount: bonusAmt, memberId: hmid });
+      }
+      if (poolShare) {
+        contributorSlices(a, poolShare, hmid).forEach(function(s) {
+          if (!s.amount) return;
+          var pid = s.pan || a.pan;
+          var mid = s.memberId != null ? s.memberId : panToMember(pid);
+          (contribByPan[pid] = contribByPan[pid] || []).push({ avail: settleDateFor(mid, a.category), amount: s.amount, memberId: mid });
+        });
+      }
     });
   });
 

@@ -242,6 +242,41 @@ section('allotted-PAN bonus');
   check('7-PAN bonus split sums exactly to bonusTotal',
     Object.values(manyBonuses).reduce((a, b) => a + b, 0) === mm.bonusTotal,
     'sum=' + Object.values(manyBonuses).reduce((a, b) => a + b, 0) + ' bonusTotal=' + mm.bonusTotal);
+
+  // Mixed gains and losses in the same category: bonus weights must use
+  // positiveGross, never net m.gross (which can push the last winner negative).
+  const mixed = [row(1, 'allotted', 15000), row(2, 'allotted', 5000), row(3, 'allotted', -10000)];
+  const mx = PoolMath.category(mixed, 20, 0, 10);   // gross=10000, afterTax=8000, bonusTotal=800
+  const mxBonuses = PoolMath.panBonuses(mixed, 20, 0, 10);
+  check('mixed gain/loss: bonus weighted by positive gains (600, 200, 0)',
+    mxBonuses[1] === 600 && mxBonuses[2] === 200 && mxBonuses[3] === 0,
+    JSON.stringify(mxBonuses));
+  check('mixed gain/loss: bonuses stay non-negative and sum to bonusTotal',
+    Object.values(mxBonuses).every(v => v >= 0) && Object.values(mxBonuses).reduce((a, b) => a + b, 0) === mx.bonusTotal,
+    JSON.stringify(mxBonuses) + ' bonusTotal=' + mx.bonusTotal);
+}
+
+// ── SME lot-cap split (PoolMath.smeShares) ──────────────────────────────────
+section('SME lot-cap split & opt-out');
+{
+  const smeRows = [
+    { id: 'r1', pan: 'p1', category: 'Retail', lots: 2, status: 'not_allotted', gain: 0 },
+    { id: 's1', pan: 'p2', category: 'sHNI',   lots: 3, status: 'not_allotted', gain: 0 },
+    { id: 'b1', pan: 'p3', category: 'bHNI',   lots: 9, status: 'allotted',     gain: 100000 },
+    { id: 'o1', pan: 'p4', category: 'Retail', lots: 2, status: 'not_allotted', gain: 0 },
+  ];
+  const rates = () => ({ stcg: 20, brok: 0, bonus: 0 });
+  const optOut = (pid) => pid === 'p4';   // p4 opted out of lot-based pooling
+  const capFor = (cat) => (cat === 'bHNI' ? Infinity : cat === 'sHNI' ? 3 : 2);
+  const shares = PoolMath.smeShares(smeRows, rates, optOut, capFor);
+  // bHNI net = 80000; opted-in = p1 (9 lots capped? no, bHNI cap=Infinity → weights 2, 3, 9 = 14).
+  // p4 opted out in Retail (which made ₹0) → gets ₹0.
+  const sum = Object.values(shares).reduce((a, b) => a + b, 0);
+  check('SME shares sum exactly to category net (80000)', sum === 80000, 'sum=' + sum);
+  check('opted-out PAN in non-allotted category gets 0', shares.o1 === 0, 'o1=' + shares.o1);
+  check('bHNI shares flow to opted-in Retail & sHNI weighted by lots',
+    shares.r1 > 0 && shares.s1 > shares.r1 && shares.b1 > shares.s1,
+    JSON.stringify(shares));
 }
 
 // ── registrar paste parser ──────────────────────────────────────────────────
@@ -407,11 +442,49 @@ section('1.4  brokerage charged once per IPO, not once per category');
       check('SME vs Mainboard still adds up to the whole book', svm.sme + svm.mainboard === whole,
         JSON.stringify(svm) + ' whole=' + whole);
 
-      console.log('\n' + (failures ? failures + ' FAILURE(S)' : 'all invariants hold'));
-      process.exit(failures ? 1 : 0);
+      // ── SME XIRR uses ipoPoolAmounts (PoolMath.smeShares), not per-category equal split
+      section('SME XIRR reflects lot-based pooling');
+      tables.members = [
+        { id: 'm1', name: 'Retail Member', is_admin: true },
+        { id: 'm2', name: 'bHNI Member',   is_admin: false },
+      ];
+      tables.pan_accounts = [
+        { id: 'p1', member_id: 'm1', pan: 'AAAAA1111A', holder_name: 'R', status: 'Active' },
+        { id: 'p2', member_id: 'm2', pan: 'BBBBB2222B', holder_name: 'B', status: 'Active' },
+      ];
+      tables.ipos = [
+        { id: 'sme1', name: 'SME Test IPO', short_name: 'SMETest', type: 'SME', status: 'Listed',
+          band_high: 100, lot_size: 1000, lot_value: 100000,
+          open_date: '2026-01-01', close_date: '2026-01-03', allot_date: '2026-01-05', list_date: '2026-01-07' },
+      ];
+      tables.applications = [
+        { id: 'app1', ipo_id: 'sme1', pan_id: 'p1', category: 'Retail', lots: 2 },
+        { id: 'app2', ipo_id: 'sme1', pan_id: 'p2', category: 'bHNI',   lots: 10 },
+      ];
+      tables.allotments = [
+        { id: 'al1', application_id: 'app1', status: 'not_allotted', shares: 0,     gain: 0,      sell_price: null, applications: tables.applications[0] },
+        { id: 'al2', application_id: 'app2', status: 'allotted',     shares: 10000, gain: 240000, sell_price: 124,  applications: tables.applications[1] },
+      ];
+      tables.profit_pools = [{ id: 'pl1', ipo_id: 'sme1', status: 'Settled', stcg_rate: 20, brokerage: 0, bonus_rate: 0 }];
+      tables.settlements = [
+        { id: 's1', pool_id: 'pl1', member_id: 'm1', category: 'bHNI', pans: 1, amount: 32000,  bonus_amount: 0, status: 'Paid', paid_date: '2026-01-08', profit_pools: { ipo_id: 'sme1' } },
+        { id: 's2', pool_id: 'pl1', member_id: 'm2', category: 'bHNI', pans: 1, amount: 160000, bonus_amount: 0, status: 'Paid', paid_date: '2026-01-08', profit_pools: { ipo_id: 'sme1' } },
+      ];
+      win.localStorage.getItem = (k) => (k === 'idleRate' ? '0' : null);
+
+      return win.loadDB().then(() => {
+        const retailPan = win.DB.panProfits.find(p => p.id === 'p1');
+        const bhniPan   = win.DB.panProfits.find(p => p.id === 'p2');
+        check('SME Retail PAN shares bHNI profit (32000) and gets positive XIRR',
+          retailPan && retailPan.profit === 32000 && retailPan.xirr != null && retailPan.xirr > 0,
+          JSON.stringify(retailPan));
+        check('SME bHNI PAN retains its 10/12 share (160000) and gets positive XIRR',
+          bhniPan && bhniPan.profit === 160000 && bhniPan.xirr != null && bhniPan.xirr > 0,
+          JSON.stringify(bhniPan));
+
+        console.log('\n' + (failures ? failures + ' FAILURE(S)' : 'all invariants hold'));
+        process.exit(failures ? 1 : 0);
+      });
     });
   });
 }
-
-console.log('\n' + (failures ? failures + ' FAILURE(S)' : 'all invariants hold'));
-process.exit(failures ? 1 : 0);

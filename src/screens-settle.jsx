@@ -285,8 +285,15 @@ function SettlementLedger({ navigate, id }) {
     const settleRows = D.settlements.filter(s => s.ipo === ipoId);
     const cats       = CAT_ORDER.filter(c => allots.some(a => a.category === c));
 
+    // When payouts haven't been finalized yet (D.settlements has no rows for
+    // this IPO), estimate each member's owed share from buildFinalizePayload so
+    // the pre-finalize "Estimated transfer plan" computes real transfers.
+    const owedRows = settleRows.length > 0
+      ? settleRows.map(r => ({ memberId: r.member, amount: r.amount }))
+      : (window.buildFinalizePayload(ipoId).rows || []);
+
     const memberOwed = {};
-    settleRows.forEach(r => { memberOwed[r.member] = (memberOwed[r.member] || 0) + r.amount; });
+    owedRows.forEach(r => { memberOwed[r.memberId] = (memberOwed[r.memberId] || 0) + r.amount; });
 
     const memberReceived = {};
     allots.forEach(a => {
@@ -989,7 +996,9 @@ function SettlementLedger({ navigate, id }) {
         title={rows.length === 0 ? 'Estimated transfer plan' : 'Minimal transfer plan'}
         subtitle="Fewest transfers to settle all balances"
         estimate={rows.length === 0}
-        naiveCount={rows.filter(r => r.amount !== 0).length}
+        naiveCount={rows.length > 0
+          ? rows.filter(r => r.amount !== 0).length
+          : (window.buildFinalizePayload(selIpo).rows || []).filter(r => r.amount !== 0).length}
         footnote={`Net = allotted gain − ${stcgRate}% STCG − charges − pool share. Positive = owes others; negative = owed by others.`} />
       </>
       )}
