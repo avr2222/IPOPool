@@ -1511,6 +1511,124 @@ function memberPoolRoles(ipoId) {
 }
 window.memberPoolRoles = memberPoolRoles;
 
+// Per-(ipo, member) breakdown of individual profit sources:
+//   ownApps:      each PAN owned by memberId that applied to ipoId, with
+//                 its allotment status, funding group info, kept poolShare,
+//                 and personal allotted-PAN bonus.
+//   backedSlices: each slice earned by funding another PAN's application
+//                 (or another PAN of the same member) via internal pooling.
+// Reconciles 1:1 with buildFinalizePayload(ipoId) / ProfitPooling / Settlement.
+function memberIpoBreakdown(ipoId, memberId) {
+  var ipo       = _ipoById[ipoId];
+  var ipoAllots = allotsOfIpo(ipoId);
+  var pool      = ipoPoolAmounts(ipo, ipoAllots);
+  var bonus     = ipoBonusAmounts(ipo, ipoAllots);
+  var ownApps = [], backedSlices = [];
+  var PROPORTIONAL = { amount: true, percent: true, pans: true };
+
+  ipoAllots.forEach(function(a) {
+    var hp = _panById[a.pan];
+    if (!hp) return;
+    var totalPoolShare = pool[a.id] || 0;
+    var b = bonus[a.id] || 0;
+    var stored = _contributorsByApp[a.appId] || [];
+    var isFunded = !!(stored.length && (a.fundingMode === 'equal' || PROPORTIONAL[a.fundingMode]));
+    var slices = contributorSlices(a, totalPoolShare, hp.member);
+
+    if (hp.member === memberId) {
+      var holderSlice = 0;
+      var holderMatched = false;
+      if (!isFunded) {
+        holderSlice = totalPoolShare;
+      } else {
+        slices.forEach(function(s) {
+          if (!holderMatched && (s.pan ? s.pan === a.pan : s.memberId === memberId)) {
+            holderSlice = s.amount || 0;
+            holderMatched = true;
+          }
+        });
+      }
+      var funders = isFunded ? slices.map(function(s) {
+        var fp = s.pan ? _panById[s.pan] : null;
+        var fm = _memberById[s.memberId];
+        return {
+          panId: s.pan || null,
+          holder: fp ? fp.holder : (fm ? fm.name : ''),
+          memberId: s.memberId,
+          memberName: fm ? fm.name : '',
+          isHolderPan: s.pan ? s.pan === a.pan : s.memberId === memberId,
+          isSelfFamily: s.memberId === memberId,
+          amount: Math.round(s.amount || 0),
+        };
+      }) : [];
+
+      ownApps.push({
+        allotmentId: a.id,
+        appId: a.appId,
+        panId: a.pan,
+        holder: hp.holder,
+        pan: hp.pan,
+        relation: hp.relation || 'Self',
+        category: a.category,
+        lots: a.lots || 1,
+        status: a.status,
+        shares: a.shares || 0,
+        sellPrice: a.sellPrice,
+        gain: a.gain || 0,
+        fundingMode: isFunded ? a.fundingMode : null,
+        totalPanPoolShare: Math.round(totalPoolShare),
+        poolShare: Math.round(holderSlice),
+        bonus: Math.round(b),
+        total: Math.round(holderSlice + b),
+        funders: funders,
+      });
+    }
+
+    if (isFunded) {
+      var holderSeen = false;
+      slices.forEach(function(s) {
+        var isHolderSlice = (hp.member === memberId) && (s.pan ? s.pan === a.pan : (!holderSeen && s.memberId === memberId));
+        if (isHolderSlice) { holderSeen = true; return; }
+        if (s.memberId !== memberId) return;
+        var fp = s.pan ? _panById[s.pan] : null;
+        var hm = _memberById[hp.member];
+        backedSlices.push({
+          allotmentId: a.id,
+          appId: a.appId,
+          holderPanId: a.pan,
+          holderName: hp.holder,
+          holderPan: hp.pan,
+          holderMemberId: hp.member,
+          holderMemberName: hm ? hm.name : '',
+          category: a.category,
+          lots: a.lots || 1,
+          status: a.status,
+          shares: a.shares || 0,
+          gain: a.gain || 0,
+          fundingMode: a.fundingMode,
+          funderPanId: s.pan || null,
+          funderHolder: fp ? fp.holder : (_memberById[memberId] ? _memberById[memberId].name : ''),
+          amount: Math.round(s.amount || 0),
+          selfFamily: hp.member === memberId,
+        });
+      });
+    }
+  });
+
+  var totalPoolShare = ownApps.reduce(function(s, r){ return s + r.poolShare; }, 0)
+    + backedSlices.reduce(function(s, r){ return s + r.amount; }, 0);
+  var totalBonus = ownApps.reduce(function(s, r){ return s + r.bonus; }, 0);
+  return {
+    ipo: ipo || null,
+    ownApps: ownApps,
+    backedSlices: backedSlices,
+    totalPoolShare: totalPoolShare,
+    totalBonus: totalBonus,
+    total: totalPoolShare + totalBonus,
+  };
+}
+window.memberIpoBreakdown = memberIpoBreakdown;
+
 // The same blocked capital gets reused across many IPOs -- applied, released a
 // few days later, applied again -- so a flat profit figure (or even the ROI%
 // above) hides how efficiently that capital was recycled. XIRR is the standard
@@ -2363,6 +2481,7 @@ function buildDerivedAndSetDB() {
     allotsOfIpo: allotsOfIpo,
     allotsOfPan: allotsOfPan,
     memberIpoEarnings: memberIpoEarnings,
+    memberIpoBreakdown: memberIpoBreakdown,
     fundingFor: function(appId) {
       return { mode: _fundingModeByApp[appId] || null, contributors: (_contributorsByApp[appId] || []).slice() };
     },
@@ -2754,6 +2873,9 @@ window.MemberAPI = {
   ipoApplicants: async function (auth, ipoId) {
     // [{ pan_id, holder, pan_masked, member_name, category, lots, status, shares, sell_price, gain }]
     return (await memberCall(auth, 'ipo_applicants_t', 'ipo_applicants', { p_ipo: ipoId })) || [];
+  },
+  ipoDetail: async function (auth, ipoId) {
+    return memberCall(auth, 'member_ipo_detail_t', 'member_ipo_detail', { p_ipo_id: ipoId });
   },
 };
 window.memberFnMissing = memberFnMissing;

@@ -17,7 +17,7 @@ const CAT_META = {
 // is each member's personal allotted-PAN bonus, kept on top of their equal
 // pool share -- shown as its own column only when at least one is non-zero,
 // so a pool with no bonus configured renders exactly as before.
-function MemberSharesTable({ D, shares, f, bonuses, roles }) {
+function MemberSharesTable({ D, shares, f, bonuses, roles, onSelectMember }) {
   const hasBonus = bonuses && Object.values(bonuses).some(b => b > 0);
   const rows = Object.entries(shares || {})
     .map(([mid, row]) => ({ mid, m: D.member(mid), pans: row.pans, share: row.share, bonus: (bonuses && bonuses[mid]) || 0 }))
@@ -44,7 +44,17 @@ function MemberSharesTable({ D, shares, f, bonuses, roles }) {
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <Avatar name={m.name} hue={m.avatarHue} size={28} you={m.you} />
                 <div style={{ minWidth: 0 }}>
-                  <span style={{ fontSize: 13, fontWeight: 700 }}>{m.name.split(' ')[0]}{m.you && <span style={{ color: 'var(--brand)', fontWeight: 600 }}> · You</span>}</span>
+                  {onSelectMember ? (
+                    <button type="button" onClick={() => onSelectMember(mid)}
+                      title="View individual PANs & funding breakdown"
+                      style={{ border: 'none', background: 'none', padding: 0, cursor: 'pointer', fontSize: 13, fontWeight: 700, color: 'var(--ink)', textAlign: 'left', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                      <span style={{ textDecoration: 'underline', textDecorationColor: 'var(--border-strong)', textUnderlineOffset: 3 }}>{m.name.split(' ')[0]}</span>
+                      {m.you && <span style={{ color: 'var(--brand)', fontWeight: 600 }}> · You</span>}
+                      <span style={{ color: 'var(--ink-3)', fontSize: 11 }}>›</span>
+                    </button>
+                  ) : (
+                    <span style={{ fontSize: 13, fontWeight: 700 }}>{m.name.split(' ')[0]}{m.you && <span style={{ color: 'var(--brand)', fontWeight: 600 }}> · You</span>}</span>
+                  )}
                   {roles && roles[mid] && (() => {
                     const r = roles[mid];
                     return (
@@ -76,6 +86,197 @@ function MemberSharesTable({ D, shares, f, bonuses, roles }) {
   );
 }
 
+const FUNDING_LABELS = { equal: 'Equal split', amount: 'By ₹ invested', percent: 'By % share', pans: 'By PAN count' };
+const ALLOT_STATUS_META = {
+  allotted:     { label: 'Allotted',     tone: 'profit', icon: 'check' },
+  not_allotted: { label: 'Not allotted', tone: 'loss',   icon: 'x' },
+  pending:      { label: 'Applied · Pending', tone: 'info', icon: 'clock' },
+};
+
+// Per-(IPO, member) drill-down modal showing individual PANs, allotment
+// statuses, group-funding splits, and slices earned by backing others.
+function MemberIpoModal({ ipoId, memberId, category: initialCat, ledgerAmount, ledgerStatus, onClose }) {
+  const D = window.DB;
+  const f = (n, o) => D.fmtINR(n, o);
+  const member = D.member(memberId);
+  const data = useMemo(() => D.memberIpoBreakdown(ipoId, memberId), [ipoId, memberId, D.allotments, D.pools]);
+  const [catFilter, setCatFilter] = useState(initialCat || null);
+
+  if (!member || !data || !data.ipo) return null;
+  const ipo = data.ipo;
+  const isSME = ipo.type === 'SME';
+  const catLabel = (c) => (isSME && c === 'Retail') ? 'Individual' : (CAT_META[c]?.label || c);
+  const allOwn = data.ownApps || [];
+  const allBacked = data.backedSlices || [];
+  const hasOtherCats = !!(initialCat && (allOwn.some(a => a.category !== initialCat) || allBacked.some(b => b.category !== initialCat)));
+
+  const ownApps = catFilter ? allOwn.filter(a => a.category === catFilter) : allOwn;
+  const backedSlices = catFilter ? allBacked.filter(b => b.category === catFilter) : allBacked;
+  const totalPool = ownApps.reduce((s, r) => s + r.poolShare, 0) + backedSlices.reduce((s, r) => s + r.amount, 0);
+  const totalBonus = ownApps.reduce((s, r) => s + r.bonus, 0);
+  const total = totalPool + totalBonus;
+
+  return (
+    <div className="modal-overlay" onClick={onClose} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.48)', zIndex: 70, display: 'grid', placeItems: 'center', padding: 16 }}>
+      <div className="modal-card" onClick={e => e.stopPropagation()} style={{ background: 'var(--surface)', borderRadius: 'var(--r-lg)', width: '100%', maxWidth: 560, maxHeight: 'calc(100dvh - 32px)', display: 'flex', flexDirection: 'column', boxShadow: 'var(--sh-pop)', overflow: 'hidden', animation: 'popIn .22s cubic-bezier(.2,.7,.3,1)' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '16px 20px', borderBottom: '1px solid var(--border)', flexShrink: 0, gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 11, minWidth: 0 }}>
+            <Avatar name={member.name} hue={member.avatarHue} size={38} you={member.you} />
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: 15, fontWeight: 800, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                {member.name}{member.you && <span style={{ color: 'var(--brand)', fontWeight: 600 }}> · You</span>}
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--ink-3)', display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', marginTop: 1 }}>
+                <span>{ipo.name}</span>
+                <Badge tone={isSME ? 'sme' : 'mainboard'} style={{ fontSize: 10 }}>{ipo.type}</Badge>
+                {catFilter && <Badge tone={CAT_META[catFilter]?.tone || 'neutral'} style={{ fontSize: 10 }}>{catLabel(catFilter)}</Badge>}
+              </div>
+            </div>
+          </div>
+          <IconButton name="x" size={32} onClick={onClose} />
+        </div>
+
+        <div style={{ padding: '16px 20px 22px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 14, minHeight: 0 }}>
+          {hasOtherCats && (
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <Segmented size="sm"
+                options={[catLabel(initialCat), 'All categories']}
+                value={catFilter ? catLabel(initialCat) : 'All categories'}
+                onChange={v => setCatFilter(v === 'All categories' ? null : initialCat)} />
+            </div>
+          )}
+
+          {/* Summary band */}
+          <div style={{ display: 'grid', gridTemplateColumns: totalBonus !== 0 ? 'repeat(3, 1fr)' : 'repeat(2, 1fr)', gap: 10 }}>
+            <div style={{ padding: '11px 14px', borderRadius: 'var(--r-md)', background: total >= 0 ? 'var(--profit-soft)' : 'var(--loss-soft)', border: `1px solid ${total >= 0 ? 'var(--profit)' : 'var(--loss)'}` }}>
+              <div style={{ fontSize: 11, color: 'var(--ink-2)', fontWeight: 600 }}>Total profit</div>
+              <div className="num" style={{ fontSize: 20, fontWeight: 800, color: total >= 0 ? 'var(--profit)' : 'var(--loss)', marginTop: 2 }}>{f(total)}</div>
+            </div>
+            <div style={{ padding: '11px 14px', borderRadius: 'var(--r-md)', background: 'var(--surface-2)', border: '1px solid var(--border)' }}>
+              <div style={{ fontSize: 11, color: 'var(--ink-3)', fontWeight: 600 }}>Pool share</div>
+              <div className="num" style={{ fontSize: 18, fontWeight: 800, marginTop: 2 }}>{f(totalPool)}</div>
+            </div>
+            {totalBonus !== 0 && (
+              <div style={{ padding: '11px 14px', borderRadius: 'var(--r-md)', background: 'var(--warn-soft)', border: '1px solid var(--warn)' }}>
+                <div style={{ fontSize: 11, color: 'var(--warn)', fontWeight: 700 }}>Allotted bonus</div>
+                <div className="num" style={{ fontSize: 18, fontWeight: 800, color: 'var(--warn)', marginTop: 2 }}>+{f(totalBonus)}</div>
+              </div>
+            )}
+          </div>
+
+          {ledgerAmount != null && ledgerAmount !== total && (
+            <div style={{ padding: '9px 12px', borderRadius: 'var(--r-sm)', background: 'var(--warn-soft)', color: 'var(--warn)', fontSize: 12, fontWeight: 600 }}>
+              Finalized ledger row: {f(ledgerAmount)}{ledgerStatus ? ` (${ledgerStatus})` : ''} · Current pool math: {f(total)}.
+            </div>
+          )}
+
+          {/* Own PAN applications */}
+          {ownApps.length > 0 && (
+            <div style={{ border: '1px solid var(--border)', borderRadius: 'var(--r-md)', overflow: 'hidden' }}>
+              <div style={{ padding: '10px 14px', background: 'var(--surface-2)', borderBottom: '1px solid var(--border)', fontSize: 12, fontWeight: 800, color: 'var(--ink-2)', textTransform: 'uppercase', letterSpacing: '.04em' }}>
+                Own PAN applications ({ownApps.length})
+              </div>
+              {ownApps.map((a, i) => {
+                const st = ALLOT_STATUS_META[a.status] || ALLOT_STATUS_META.pending;
+                const cmeta = CAT_META[a.category] || { label: a.category, tone: 'neutral' };
+                return (
+                  <div key={a.allotmentId} style={{ padding: '12px 14px', borderTop: i === 0 ? 'none' : '1px solid var(--border)' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ fontSize: 13.5, fontWeight: 700 }}>{a.holder}</div>
+                        <div style={{ fontSize: 11.5, color: 'var(--ink-3)', display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', marginTop: 3 }}>
+                          <span className="num">{a.pan}</span>
+                          <Badge tone={cmeta.tone} style={{ fontSize: 10 }}>{catLabel(a.category)}</Badge>
+                          <span>{a.lots} lot{a.lots === 1 ? '' : 's'}</span>
+                          <Badge tone={st.tone} icon={st.icon} style={{ fontSize: 10 }}>
+                            {a.status === 'allotted' && a.shares > 0 ? `${st.label} · ${a.shares.toLocaleString('en-IN')} sh` : st.label}
+                          </Badge>
+                          {a.fundingMode && <Badge tone="brand" icon="groups" style={{ fontSize: 10 }}>Group-funded</Badge>}
+                        </div>
+                        {a.status === 'allotted' && a.gain !== 0 && (
+                          <div style={{ fontSize: 11.5, color: a.gain >= 0 ? 'var(--profit)' : 'var(--loss)', fontWeight: 600, marginTop: 4 }}>
+                            Listing gain: {a.gain > 0 ? '+' : ''}{f(a.gain)}
+                          </div>
+                        )}
+                      </div>
+                      <div style={{ textAlign: 'right', flexShrink: 0 }}>
+                        <div className="num" style={{ fontSize: 15, fontWeight: 800, color: a.total > 0 ? 'var(--profit)' : a.total < 0 ? 'var(--loss)' : 'var(--ink-3)' }}>
+                          {f(a.total)}
+                        </div>
+                        {a.bonus !== 0 && (
+                          <div style={{ fontSize: 11, color: 'var(--ink-3)', marginTop: 2 }}>
+                            {f(a.poolShare)} pool + <span style={{ color: 'var(--warn)', fontWeight: 700 }}>{f(a.bonus)} bonus</span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    {a.fundingMode && a.funders.length > 0 && (
+                      <div style={{ marginTop: 8, padding: '7px 10px', borderRadius: 'var(--r-sm)', background: 'var(--surface-2)', fontSize: 11.5, color: 'var(--ink-2)', lineHeight: 1.5 }}>
+                        <span style={{ fontWeight: 700, color: 'var(--brand)' }}>Split ({FUNDING_LABELS[a.fundingMode] || a.fundingMode})</span>
+                        {' from '}{f(a.totalPanPoolShare)} PAN pool:
+                        {' '}{a.funders.map((fn, j) => (
+                          <span key={j}>
+                            {j > 0 ? ' · ' : ' '}
+                            <strong style={{ color: fn.isHolderPan ? 'var(--ink)' : 'var(--ink-2)' }}>{fn.holder}</strong>
+                            {' '}<span className="num">({f(fn.amount)})</span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Slices earned through funding other PANs */}
+          {backedSlices.length > 0 && (
+            <div style={{ border: '1px solid var(--border)', borderRadius: 'var(--r-md)', overflow: 'hidden' }}>
+              <div style={{ padding: '10px 14px', background: 'var(--surface-2)', borderBottom: '1px solid var(--border)', fontSize: 12, fontWeight: 800, color: 'var(--brand)', textTransform: 'uppercase', letterSpacing: '.04em' }}>
+                Through funding ({backedSlices.length})
+              </div>
+              {backedSlices.map((b, i) => {
+                const st = ALLOT_STATUS_META[b.status] || ALLOT_STATUS_META.pending;
+                const cmeta = CAT_META[b.category] || { label: b.category, tone: 'neutral' };
+                return (
+                  <div key={b.allotmentId + '-' + (b.funderPanId || i)} style={{ padding: '12px 14px', borderTop: i === 0 ? 'none' : '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ fontSize: 13.5, fontWeight: 700 }}>
+                        Funded {b.holderName}
+                        {b.holderMemberName && b.holderMemberName !== b.holderName && (
+                          <span style={{ fontWeight: 600, color: 'var(--ink-3)' }}> ({b.holderMemberName})</span>
+                        )}
+                      </div>
+                      <div style={{ fontSize: 11.5, color: 'var(--ink-3)', display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', marginTop: 3 }}>
+                        <Badge tone="brand" icon="groups" style={{ fontSize: 10 }}>Via funding</Badge>
+                        <span>Using {b.funderHolder}</span>
+                        <Badge tone={cmeta.tone} style={{ fontSize: 10 }}>{catLabel(b.category)}</Badge>
+                        <span>{FUNDING_LABELS[b.fundingMode] || b.fundingMode}</span>
+                        <Badge tone={st.tone} icon={st.icon} style={{ fontSize: 10 }}>
+                          {b.status === 'allotted' && b.shares > 0 ? `${st.label} · ${b.shares.toLocaleString('en-IN')} sh` : st.label}
+                        </Badge>
+                      </div>
+                    </div>
+                    <div className="num" style={{ fontSize: 15, fontWeight: 800, color: b.amount > 0 ? 'var(--profit)' : b.amount < 0 ? 'var(--loss)' : 'var(--ink-3)', flexShrink: 0 }}>
+                      {f(b.amount)}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {ownApps.length === 0 && backedSlices.length === 0 && (
+            <div style={{ padding: 20, textAlign: 'center', color: 'var(--ink-3)', fontSize: 13 }}>
+              No applications or funding slices found for this member in this view.
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function ProfitPooling({ navigate, id }) {
   const D = window.DB;
   const f = (n, o) => D.fmtINR(n, o);
@@ -90,6 +291,7 @@ function ProfitPooling({ navigate, id }) {
   const [finalizing, setFinalizing] = useState(false);
   const [finalErr,   setFinalErr]   = useState('');
   const [confirmFinal, setConfirmFinal] = useState(false);
+  const [inspectMember, setInspectMember] = useState(null);
   const effectiveShow = showSettled || activeTabPools.length === 0;
   const visiblePools  = effectiveShow ? [...activeTabPools, ...settledPools] : activeTabPools;
 
@@ -457,7 +659,8 @@ function ProfitPooling({ navigate, id }) {
                 {!isSME && (
                   <div>
                     <div style={{ padding: '16px 20px 10px', fontSize: 13, fontWeight: 800 }}>Member shares ({meta.label})</div>
-                    <MemberSharesTable D={D} shares={d.memberShares} bonuses={d.memberBonuses} f={f} />
+                    <MemberSharesTable D={D} shares={d.memberShares} bonuses={d.memberBonuses} f={f}
+                      onSelectMember={mid => setInspectMember({ memberId: mid, category: d.cat })} />
                   </div>
                 )}
               </div>
@@ -482,7 +685,8 @@ function ProfitPooling({ navigate, id }) {
               <span style={{ fontSize: 10.5, color: 'var(--ink-3)' }}>share from funding another PAN</span>
             </div>
           </div>
-          <MemberSharesTable D={D} shares={smeMemberShares} bonuses={smeMemberBonuses} f={f} roles={memberRoles} />
+          <MemberSharesTable D={D} shares={smeMemberShares} bonuses={smeMemberBonuses} f={f} roles={memberRoles}
+            onSelectMember={mid => setInspectMember({ memberId: mid, category: null })} />
         </Card>
       )}
 
@@ -571,8 +775,13 @@ function ProfitPooling({ navigate, id }) {
         }
         <Button variant="ghost" icon="settings" onClick={() => navigate('settings')}>Tax &amp; brokerage settings</Button>
       </div>
+
+      {inspectMember && (
+        <MemberIpoModal ipoId={sel} memberId={inspectMember.memberId} category={inspectMember.category}
+          onClose={() => setInspectMember(null)} />
+      )}
     </div>
   );
 }
 
-Object.assign(window, { ProfitPooling, CAT_META });
+Object.assign(window, { ProfitPooling, CAT_META, MemberIpoModal });

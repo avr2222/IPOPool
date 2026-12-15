@@ -51,6 +51,15 @@ function UpiPay({ receiver, amount, payer, note }) {
           <div style={{ fontSize: 10.5, color: '#555', textAlign: 'center', marginTop: 4 }}>{f(amount)} → {receiver.name}</div>
         </div>
       )}
+      {inspectMember && window.MemberIpoModal && (
+        <window.MemberIpoModal
+          ipoId={inspectMember.ipoId || selIpo}
+          memberId={inspectMember.memberId}
+          category={inspectMember.category}
+          ledgerAmount={inspectMember.ledgerAmount}
+          ledgerStatus={inspectMember.ledgerStatus}
+          onClose={() => setInspectMember(null)} />
+      )}
     </div>
   );
 }
@@ -358,6 +367,7 @@ function SettlementLedger({ navigate, id }) {
 
   const [tab,     setTab]     = useState('All');
   const [marking, setMarking] = useState(null);
+  const [inspectMember, setInspectMember] = useState(null);
 
   const pendingRows    = rows.filter(r => r.status === 'Pending');
   const paidRows       = rows.filter(r => r.status === 'Paid');
@@ -654,7 +664,6 @@ function SettlementLedger({ navigate, id }) {
                     {combinedPendingGroups.map(g => {
                       const m = D.member(g.member);
                       if (!m) return null;
-                      const breakdown = Object.entries(g.ipoAmounts).map(([ipoId, amt]) => `${D.ipo(ipoId).short} ${f(amt, { compact: true })}`).join(' · ');
                       const ipoCount = Object.keys(g.ipoAmounts).length;
                       return (
                         <tr key={g.member} style={{ borderTop: '1px solid var(--border)' }}>
@@ -669,7 +678,16 @@ function SettlementLedger({ navigate, id }) {
                           </td>
                           <td style={{ padding: '12px 18px' }}>
                             <div style={{ fontSize: 12.5, color: 'var(--ink-2)', fontWeight: 600 }}>{ipoCount} IPO{ipoCount === 1 ? '' : 's'}</div>
-                            <div style={{ fontSize: 11, color: 'var(--ink-3)', marginTop: 2 }}>{breakdown}</div>
+                            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
+                              {Object.entries(g.ipoAmounts).map(([ipoId, amt]) => (
+                                <button key={ipoId} type="button"
+                                  onClick={() => setInspectMember({ ipoId, memberId: g.member, category: null, ledgerAmount: amt })}
+                                  title="View individual PANs & funding breakdown"
+                                  style={{ border: '1px solid var(--border)', borderRadius: 999, background: 'var(--surface-2)', padding: '2px 8px', fontSize: 11, fontWeight: 600, color: 'var(--ink-2)', cursor: 'pointer' }}>
+                                  {D.ipo(ipoId)?.short} <span className="num" style={{ fontWeight: 700 }}>{f(amt, { compact: true })}</span> ›
+                                </button>
+                              ))}
+                            </div>
                           </td>
                           <td className="num" style={{ padding: '12px 18px', textAlign: 'right', fontWeight: 800, color: g.pending < 0 ? 'var(--loss)' : 'var(--ink)' }}>{f(g.pending)}</td>
                           <td style={{ padding: '12px 18px', textAlign: 'right' }}>
@@ -850,13 +868,19 @@ function SettlementLedger({ navigate, id }) {
                 return (
                   <tr key={r.id} style={{ borderTop: '1px solid var(--border)' }}>
                     <td style={{ padding: '12px 18px' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                      <button type="button"
+                        onClick={() => setInspectMember({ ipoId: selIpo, memberId: r.member, category: isSME ? null : r.category, ledgerAmount: r.amount, ledgerStatus: r.status })}
+                        title="View individual PANs & funding breakdown"
+                        style={{ display: 'flex', alignItems: 'center', gap: 10, border: 'none', background: 'none', padding: 0, cursor: 'pointer', textAlign: 'left' }}>
                         <Avatar name={m.name} hue={m.avatarHue} size={32} />
                         <div>
-                          <div style={{ fontSize: 13.5, fontWeight: 700 }}>{m.name}</div>
+                          <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ink)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                            <span style={{ textDecoration: 'underline', textDecorationColor: 'var(--border-strong)', textUnderlineOffset: 3 }}>{m.name}</span>
+                            <span style={{ color: 'var(--ink-3)', fontSize: 11 }}>›</span>
+                          </div>
                           <div style={{ fontSize: 11.5, color: 'var(--ink-3)' }}>{m.email}</div>
                         </div>
-                      </div>
+                      </button>
                     </td>
                     <td style={{ padding: '12px 18px' }}>
                       <Badge tone={catMeta.tone}>{catMeta.label}</Badge>
@@ -942,13 +966,19 @@ function SettlementLedger({ navigate, id }) {
             return (
               <div key={r.id} style={{ borderTop: '1px solid var(--border)', padding: '14px 16px' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
-                  <div style={{ display: 'flex', gap: 10, alignItems: 'center', minWidth: 0 }}>
+                  <button type="button"
+                    onClick={() => setInspectMember({ ipoId: selIpo, memberId: r.member, category: isSME ? null : r.category, ledgerAmount: r.amount, ledgerStatus: r.status })}
+                    title="View individual PANs & funding breakdown"
+                    style={{ display: 'flex', gap: 10, alignItems: 'center', minWidth: 0, border: 'none', background: 'none', padding: 0, cursor: 'pointer', textAlign: 'left' }}>
                     <Avatar name={m.name} hue={m.avatarHue} size={34} />
                     <div style={{ minWidth: 0 }}>
-                      <div style={{ fontSize: 14, fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{m.name}</div>
+                      <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--ink)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        <span style={{ textDecoration: 'underline', textDecorationColor: 'var(--border-strong)', textUnderlineOffset: 3 }}>{m.name}</span>
+                        <span style={{ color: 'var(--ink-3)', fontSize: 11, marginLeft: 4 }}>›</span>
+                      </div>
                       <div style={{ marginTop: 3 }}><Badge tone={catMeta.tone}>{catMeta.label}</Badge></div>
                     </div>
-                  </div>
+                  </button>
                   <div style={{ textAlign: 'right', flexShrink: 0 }}>
                     <div className="num" style={{ fontSize: 17, fontWeight: 800, color: r.amount < 0 ? 'var(--loss)' : 'var(--ink)' }}>{f(r.amount)}</div>
                     {bonus !== 0 ? (
@@ -1003,6 +1033,15 @@ function SettlementLedger({ navigate, id }) {
       </>
       )}
 
+      {inspectMember && window.MemberIpoModal && (
+        <window.MemberIpoModal
+          ipoId={inspectMember.ipoId || selIpo}
+          memberId={inspectMember.memberId}
+          category={inspectMember.category}
+          ledgerAmount={inspectMember.ledgerAmount}
+          ledgerStatus={inspectMember.ledgerStatus}
+          onClose={() => setInspectMember(null)} />
+      )}
     </div>
   );
 }

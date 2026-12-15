@@ -482,8 +482,59 @@ section('1.4  brokerage charged once per IPO, not once per category');
           bhniPan && bhniPan.profit === 160000 && bhniPan.xirr != null && bhniPan.xirr > 0,
           JSON.stringify(bhniPan));
 
-        console.log('\n' + (failures ? failures + ' FAILURE(S)' : 'all invariants hold'));
-        process.exit(failures ? 1 : 0);
+        // ── memberIpoBreakdown: own PANs, group funding, bonus & reconciliation
+        section('memberIpoBreakdown reconciliation');
+        tables.members = [
+          { id: 'm1', name: 'Alice', is_admin: true },
+          { id: 'm2', name: 'Bob',   is_admin: false },
+        ];
+        tables.pan_accounts = [
+          { id: 'p1', member_id: 'm1', pan: 'AAAAA1111A', holder_name: 'Alice Self', relation: 'Self', status: 'Active' },
+          { id: 'p2', member_id: 'm2', pan: 'BBBBB2222B', holder_name: 'Bob Self',   relation: 'Self', status: 'Active' },
+        ];
+        tables.ipos = [
+          { id: 'mb1', name: 'Mainboard Test', short_name: 'MBTest', type: 'Mainboard', status: 'Listed',
+            band_high: 100, lot_size: 100, lot_value: 10000,
+            open_date: '2026-02-01', close_date: '2026-02-03', allot_date: '2026-02-05', list_date: '2026-02-07' },
+        ];
+        tables.applications = [
+          { id: 'a1', ipo_id: 'mb1', pan_id: 'p1', category: 'Retail', lots: 1, funding_mode: null },
+          { id: 'a2', ipo_id: 'mb1', pan_id: 'p2', category: 'Retail', lots: 1, funding_mode: 'equal' },
+        ];
+        tables.allotments = [
+          { id: 'al1', application_id: 'a1', status: 'not_allotted', shares: 0,   gain: 0,     sell_price: null, applications: tables.applications[0] },
+          { id: 'al2', application_id: 'a2', status: 'allotted',     shares: 100, gain: 10000, sell_price: 200,  applications: tables.applications[1] },
+        ];
+        tables.application_contributors = [
+          { id: 'c1', application_id: 'a2', pan_id: 'p1', member_id: 'm1', amount: null },
+        ];
+        tables.profit_pools = [{ id: 'pl2', ipo_id: 'mb1', status: 'Distributing', stcg_rate: 20, brokerage: 0, bonus_rate: 10 }];
+        tables.settlements = [];
+
+        return win.loadDB().then(() => {
+          // Gross = 10000 -> after 20% STCG = 8000 -> 10% bonus = 800 (Bob) -> net = 7200 -> 3600/PAN.
+          // Bob's p2 is equally funded with Alice's p1 -> Bob keeps 1800 pool + 800 bonus = 2600; Alice gets 3600 own + 1800 backed = 5400.
+          const aliceB = win.DB.memberIpoBreakdown('mb1', 'm1');
+          const bobB   = win.DB.memberIpoBreakdown('mb1', 'm2');
+          check('Alice has 1 own app (not_allotted) + 1 backed slice (1800)',
+            aliceB.ownApps.length === 1 && aliceB.ownApps[0].status === 'not_allotted' && aliceB.ownApps[0].poolShare === 3600
+            && aliceB.backedSlices.length === 1 && aliceB.backedSlices[0].amount === 1800 && aliceB.backedSlices[0].status === 'allotted',
+            JSON.stringify(aliceB));
+          check('Alice total reconciles to 5400', aliceB.total === 5400, 'got ' + aliceB.total);
+          check('Bob has 1 own group-funded app keeping 1800 pool + 800 bonus = 2600',
+            bobB.ownApps.length === 1 && bobB.ownApps[0].fundingMode === 'equal' && bobB.ownApps[0].poolShare === 1800
+            && bobB.ownApps[0].bonus === 800 && bobB.total === 2600 && bobB.backedSlices.length === 0,
+            JSON.stringify(bobB));
+          const payload = win.buildFinalizePayload('mb1');
+          const pAlice = payload.rows.find(r => r.memberId === 'm1')?.amount;
+          const pBob   = payload.rows.find(r => r.memberId === 'm2')?.amount;
+          check('breakdown totals match buildFinalizePayload exactly',
+            aliceB.total === pAlice && bobB.total === pBob,
+            JSON.stringify({ aliceB: aliceB.total, pAlice, bobB: bobB.total, pBob }));
+
+          console.log('\n' + (failures ? failures + ' FAILURE(S)' : 'all invariants hold'));
+          process.exit(failures ? 1 : 0);
+        });
       });
     });
   });
