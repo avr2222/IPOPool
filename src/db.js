@@ -39,13 +39,23 @@ var _currentUid  = null;
 // for every row — which grows as IPOs x applications and was already doing
 // ~60k comparisons per refresh at 63 IPOs / 1000 applications. Rebuilt by
 // rebuildIndexes() whenever one of the arrays changes.
-var _ipoById = {}, _panById = {}, _allotsByIpo = {}, _allotsByPan = {};
+var _ipoById = {}, _panById = {}, _memberById = {}, _poolByIpo = {}, _settlementByKey = {}, _allotsByIpo = {}, _allotsByPan = {};
 // Internal group pooling (migration 022): application_id -> [{member, amount}],
 // and application_id -> 'equal'|'amount'. Populated resiliently in loadDB.
 var _contributorsByApp = {}, _fundingModeByApp = {};
+// Raw fetched rows kept in memory for SWR caching & scoped per-IPO refreshes.
+var _rawSnapshot = null;
+function cmpId(a, b) {
+  var sa = String(a), sb = String(b);
+  return sa < sb ? -1 : sa > sb ? 1 : 0;
+}
 function rebuildIndexes() {
   _ipoById = {}; _ipos.forEach(function(i){ _ipoById[i.id] = i; });
   _panById = {}; _pans.forEach(function(p){ _panById[p.id] = p; });
+  _memberById = {}; _members.forEach(function(m){ _memberById[m.id] = m; });
+  _poolByIpo = {}; _pools.forEach(function(p){ _poolByIpo[p.ipo] = p; });
+  _settlementByKey = {};
+  _settlements.forEach(function(s){ _settlementByKey[s.pool + '|' + s.member + '|' + s.category] = s; });
   _allotsByIpo = {}; _allotsByPan = {};
   _allotments.forEach(function(a) {
     (_allotsByIpo[a.ipo] = _allotsByIpo[a.ipo] || []).push(a);
@@ -269,18 +279,18 @@ window.parseHolidayList = parseHolidayList;
 window.setExtraHolidays = setExtraHolidays;
 window.marketHolidayName = marketHolidayName;
 
-function deriveIpoStatus(ipo, allots, pools) {
-  var hasPool = pools.some(function(p){ return p.ipo === ipo.id; });
+function deriveIpoStatus(ipo, allots, pools, today, poolMap) {
+  var hasPool = poolMap ? !!poolMap[ipo.id] : pools.some(function(p){ return p.ipo === ipo.id; });
   var marked  = allots.some(function(a){ return a.ipo === ipo.id && (a.status === 'allotted' || a.status === 'not_allotted'); });
   if (hasPool || marked) return 'Listed';
 
-  var today = new Date(); today.setHours(0, 0, 0, 0);
+  var d0 = today || new Date(); if (!today) d0.setHours(0, 0, 0, 0);
   var open = parseLocalDate(ipo.open), close = parseLocalDate(ipo.close), list = parseLocalDate(ipo.listDate);
 
-  if (list  && today >= list)  return 'Listed';
-  if (close && today >  close)  return 'Closed';   // applications closed, awaiting listing
-  if (open  && today >= open)   return 'Open';      // open for applications
-  if (open  && today <  open)   return 'Upcoming';
+  if (list  && d0 >= list)  return 'Listed';
+  if (close && d0 >  close)  return 'Closed';   // applications closed, awaiting listing
+  if (open  && d0 >= open)   return 'Open';      // open for applications
+  if (open  && d0 <  open)   return 'Upcoming';
   return ipo.status || 'Upcoming';                  // no dates set — keep the stored value
 }
 
@@ -302,7 +312,7 @@ function txAllotments(rows) {
       // Internal group pooling (migration 022): how this application's PAN pool
       // share is split among its funders. Read from a side map so a missing
       // column/table pre-migration can't fail the main allotments fetch.
-      fundingMode: _fundingModeByApp[r.application_id] || null,
+      fundingMode: (r.applications && r.applications.funding_mode) || _fundingModeByApp[r.application_id] || null,
       status:    r.status,
       shares:    r.shares || 0,
       gain:      r.gain   || 0,
@@ -607,7 +617,7 @@ var PoolMath = {
   // the first `remainder` PANs (sorted by id) each get one extra rupee.
   panAmounts: function(catAllots, stcgRate, brokerageAmt, bonusRate) {
     var m = this.category(catAllots, stcgRate, brokerageAmt, bonusRate);
-    var sorted = catAllots.slice().sort(function(a, b){ return String(a.id).localeCompare(String(b.id)); });
+    var sorted = catAllots.slice().sort(function(a, b){ return cmpId(a.id, b.id); });
     var out = {};
     for (var i = 0; i < sorted.length; i++) {
       out[sorted[i].id] = m.perPan + (i < m.remainder ? 1 : 0);
@@ -650,7 +660,7 @@ var PoolMath = {
     // exceed 100% across earlier winners and push the last winner negative.
     var positiveGross = eligible.reduce(function(s, a){ return s + (a.gain || 0); }, 0);
     if (positiveGross <= 0) return out;
-    var sorted = eligible.slice().sort(function(a, b){ return String(a.id).localeCompare(String(b.id)); });
+    var sorted = eligible.slice().sort(function(a, b){ return cmpId(a.id, b.id); });
     var assigned = 0;
     sorted.forEach(function(a, i) {
       var share = (i === sorted.length - 1)
@@ -695,7 +705,7 @@ var PoolMath = {
 
     var brok = brokerageAmt || 0;
     if (brok > 0) {
-      var sortedAllotted = allotted.slice().sort(function(a, b){ return String(a.id).localeCompare(String(b.id)); });
+      var sortedAllotted = allotted.slice().sort(function(a, b){ return cmpId(a.id, b.id); });
       var brokAssigned = 0;
       sortedAllotted.forEach(function(a, i) {
         var share = (i === sortedAllotted.length - 1)
@@ -710,7 +720,7 @@ var PoolMath = {
     if (eligible.length) {
       var positiveGross = eligible.reduce(function(s, a){ return s + a.gain; }, 0);
       var stcgAmt = Math.round(positiveGross * stcgRate / 100);
-      var sortedEligible = eligible.slice().sort(function(a, b){ return String(a.id).localeCompare(String(b.id)); });
+      var sortedEligible = eligible.slice().sort(function(a, b){ return cmpId(a.id, b.id); });
       var stcgAssigned = 0;
       sortedEligible.forEach(function(a, i) {
         var ded = (i === sortedEligible.length - 1)
@@ -760,7 +770,7 @@ var PoolMath = {
     // weightFn; the first rows (by id) absorb the rounding remainder.
     function distribute(rows, total, weightFn, totalWeight) {
       if (totalWeight <= 0 || !rows.length) return;
-      var sorted = rows.slice().sort(function(x, y){ return String(x.id).localeCompare(String(y.id)); });
+      var sorted = rows.slice().sort(function(x, y){ return cmpId(x.id, y.id); });
       var assigned = 0, parts = [];
       sorted.forEach(function(a){ var s = Math.floor(total * weightFn(a) / totalWeight); parts.push(s); assigned += s; });
       var rem = total - assigned;   // 0 .. rows-1 for any sign of total
@@ -813,7 +823,7 @@ window.PoolMath = PoolMath;
 // Unfinalized pools (no row / null rates) fall back to the current local
 // settings, matching the Profit Pool screen's pre-finalize preview.
 function ratesForIpo(ipoId) {
-  var pool = _pools.find(function(p){ return p.ipo === ipoId; });
+  var pool = _poolByIpo[ipoId] || _pools.find(function(p){ return p.ipo === ipoId; });
   return {
     stcg:  pool && pool.stcgRate  != null ? pool.stcgRate  : poolSetting('stcg'),
     brok:  pool && pool.brokerage != null ? pool.brokerage : poolSetting('brokerage'),
@@ -830,7 +840,15 @@ function ratesForIpo(ipoId) {
 // sold on or after 23 Jul 2024.
 var SETTING_DEFAULTS = { stcg: 20, brokerage: 0, allotBonus: 0, idleRate: 2.5 };
 var SETTING_COLUMNS  = { stcg: 'stcg_rate', brokerage: 'brokerage', allotBonus: 'bonus_rate', idleRate: 'idle_rate' };
-var _poolSettings = {};   // column -> value, from pool_settings
+var SETTINGS_CACHE_KEY = 'ipopool_pool_settings';
+var _poolSettings = (function() {
+  try {
+    var raw = localStorage.getItem(SETTINGS_CACHE_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch (e) { return {}; }
+})();
+var _poolSettingsLoaded = false;
+setExtraHolidays(extraHolidaysText());
 function poolSetting(key) {
   var v = _poolSettings[SETTING_COLUMNS[key]];
   if (v != null && !isNaN(parseFloat(v))) return parseFloat(v);
@@ -844,8 +862,15 @@ async function loadPoolSettings() {
   // Optional: a database without migration 019 just keeps the local values.
   try {
     var res = await window.sb.from('pool_settings').select('*').eq('id', 1);
-    _poolSettings = (!res.error && res.data && res.data[0]) ? res.data[0] : {};
-  } catch (e) { _poolSettings = {}; }
+    if (!res.error && res.data && res.data[0]) {
+      _poolSettings = res.data[0];
+      _poolSettingsLoaded = true;
+      try { localStorage.setItem(SETTINGS_CACHE_KEY, JSON.stringify(_poolSettings)); } catch (e) {}
+    } else if (!res.error) {
+      _poolSettings = {};
+      _poolSettingsLoaded = true;
+    }
+  } catch (e) {}
   setExtraHolidays(extraHolidaysText());
 }
 // The admin's extra market holidays: the shared row (027), else this device's
@@ -868,8 +893,7 @@ window.extraHolidaysText = extraHolidaysText;
 function brokerageByCategory(ipoId, brokerageAmt) {
   var brok  = Number(brokerageAmt) || 0;
   var gross = {};
-  _allotments.forEach(function(a) {
-    if (a.ipo !== ipoId) return;
+  (_allotsByIpo[ipoId] || []).forEach(function(a) {
     if (gross[a.category] == null) gross[a.category] = 0;
     if (a.status === 'allotted') gross[a.category] += (a.gain || 0);
   });
@@ -1247,7 +1271,7 @@ function contributorSlices(a, poolShare, holderMember) {
   // Integer-exact split; the first funders (sorted by pan/member id) absorb the
   // rounding remainder.
   var keyOf = function(c){ return String(c.pan || c.member); };
-  var sorted = list.slice().sort(function(x, y){ return keyOf(x).localeCompare(keyOf(y)); });
+  var sorted = list.slice().sort(function(x, y){ return cmpId(keyOf(x), keyOf(y)); });
   var assigned = 0, parts = [];
   sorted.forEach(function(c){ var s = Math.floor(poolShare * weightFn(c) / totalWeight); parts.push(s); assigned += s; });
   var rem = poolShare - assigned;   // 0 .. list-1 for any sign
@@ -1285,7 +1309,27 @@ function ipoMemberAmounts(ipo, ipoAllots) {
 // family would have kept had they never pooled with anyone else, just their
 // own allotment luck. Lets the dashboard show "pooling vs going solo" instead
 // of only ever the pooled number.
-function computeMemberProfits() {
+function buildIpoMathCache() {
+  var cache = {};
+  _ipos.forEach(function(ipo) {
+    var ipoAllots = _allotsByIpo[ipo.id];
+    if (!ipoAllots || !ipoAllots.length) return;
+    var pool  = ipoPoolAmounts(ipo, ipoAllots);
+    var bonus = ipoBonusAmounts(ipo, ipoAllots);
+    var cats = {};
+    ipoAllots.forEach(function(a){ (cats[a.category] = cats[a.category] || []).push(a); });
+    var solo = {};
+    Object.keys(cats).forEach(function(cat) {
+      var r = ratesForCategory(ipo.id, cat);
+      var s = PoolMath.panSolo(cats[cat], r.stcg, r.brok);
+      Object.keys(s).forEach(function(id){ solo[id] = s[id]; });
+    });
+    cache[ipo.id] = { pool: pool, bonus: bonus, solo: solo };
+  });
+  return cache;
+}
+
+function computeMemberProfits(ipoCache) {
   var panToMember = function(panId) {
     var p = _panById[panId];
     return p ? p.member : null;
@@ -1298,47 +1342,38 @@ function computeMemberProfits() {
   };
 
   _ipos.forEach(function(ipo) {
-    var ipoAllots = allotsOfIpo(ipo.id);
-    if (!ipoAllots.length) return;
+    var ipoAllots = _allotsByIpo[ipo.id];
+    if (!ipoAllots || !ipoAllots.length) return;
+    var cached = ipoCache && ipoCache[ipo.id];
+    var poolForPans = cached ? cached.pool : ipoPoolAmounts(ipo, ipoAllots);
+    var bonusForPans = cached ? cached.bonus : ipoBonusAmounts(ipo, ipoAllots);
+    var solos = cached ? cached.solo : null;
+    if (!solos) {
+      solos = {};
+      var cats = {};
+      ipoAllots.forEach(function(a){ (cats[a.category] = cats[a.category] || []).push(a); });
+      Object.keys(cats).forEach(function(cat) {
+        var r = ratesForCategory(ipo.id, cat);
+        var s = PoolMath.panSolo(cats[cat], r.stcg, r.brok);
+        Object.keys(s).forEach(function(id){ solos[id] = s[id]; });
+      });
+    }
 
-    // Every member with at least one PAN in this IPO counts it once toward
-    // their "IPOs applied" total, regardless of how many PANs/categories --
-    // computed from the raw applications, not the per-category loop below,
-    // so it can't double-count a member with 2 PANs in the same IPO.
-    ipoAllots.forEach(function(a) {
-      var mid = panToMember(a.pan);
-      if (mid != null) touch(mid).iposSet[ipo.id] = true;
-    });
-
-    // Profit per member AFTER internal group pooling: each PAN's pool share is
-    // split among its funders, its bonus stays with the holder. ipoMemberAmounts
-    // handles both, so a backer with no PAN of their own still earns here.
-    var mAmts = ipoMemberAmounts(ipo, ipoAllots);
-    Object.keys(mAmts).forEach(function(mid){ touch(mid).profit += mAmts[mid]; });
-
-    // Distinct PANs behind each member's take: their own applied PANs plus any
-    // PAN of theirs that funded another member's application (matches the
-    // settlement ledger). Solo value stays with the holder (below).
-    var poolForPans = ipoPoolAmounts(ipo, ipoAllots);
     ipoAllots.forEach(function(a) {
       var hp = _panById[a.pan];
       if (!hp) return;
-      touch(hp.member).panSet[a.pan] = true;    // the member's own applied PAN
+      var holderT = touch(hp.member);
+      holderT.iposSet[ipo.id] = true;
+      holderT.panSet[a.pan] = true;
+      holderT.profit += (bonusForPans[a.id] || 0);
+      holderT.solo   += (solos[a.id] || 0);
       contributorSlices(a, poolForPans[a.id] || 0, hp.member).forEach(function(s) {
-        // A funding PAN counts for its owner only when it actually earned a
-        // slice (a ₹0-weight backer gets nothing, so it shouldn't inflate the
-        // count); the holder's own PAN is already counted just above.
-        if (s.pan && s.amount !== 0) touch(s.memberId != null ? s.memberId : panToMember(s.pan)).panSet[s.pan] = true;
-      });
-    });
-    var cats = {};
-    ipoAllots.forEach(function(a){ (cats[a.category] = cats[a.category] || []).push(a); });
-    Object.keys(cats).forEach(function(cat) {
-      var r = ratesForCategory(ipo.id, cat);
-      var solos = PoolMath.panSolo(cats[cat], r.stcg, r.brok);
-      cats[cat].forEach(function(a) {
-        var mid = panToMember(a.pan);
-        if (mid != null) touch(mid).solo += (solos[a.id] || 0);
+        var mid = s.memberId != null ? s.memberId : panToMember(s.pan);
+        if (mid != null) {
+          var mt = touch(mid);
+          mt.profit += s.amount;
+          if (s.pan && s.amount !== 0) mt.panSet[s.pan] = true;
+        }
       });
     });
   });
@@ -1351,49 +1386,38 @@ function computeMemberProfits() {
   }).sort(function(a, b){ return b.profit - a.profit; });
 }
 
-// Same leaderboard, one row per PAN instead of rolled up by family/member --
-// lets the admin see exactly which PAN is carrying a member's total (relevant
-// once the allotted-PAN bonus makes individual PANs earn different amounts
-// within the same family). Reuses the identical per-category math as
-// computeMemberProfits, just keyed by PAN id instead of aggregated by member.
-function computePanProfits() {
-  // Funding-aware, so per-PAN profits reconcile EXACTLY with the member totals
-  // (computeMemberProfits) and the settlement ledger: each PAN's allotted-PAN
-  // bonus stays with the holder PAN, and the pool share is split among the
-  // application's funding PANs (the holder's own PAN always included). A PAN
-  // that funded another member's application earns its slice here even if it
-  // never applied itself.
+function computePanProfits(ipoCache) {
   var totals = {};   // panId -> { profit, solo, apps, received, backer }
   var touch = function(pid) {
     if (!totals[pid]) totals[pid] = { profit: 0, solo: 0, apps: 0, received: false, backer: false };
     return totals[pid];
   };
   _ipos.forEach(function(ipo) {
-    var ipoAllots = allotsOfIpo(ipo.id);
-    if (!ipoAllots.length) return;
-
-    var poolAmts = ipoPoolAmounts(ipo, ipoAllots);
-    var bonusAmts = ipoBonusAmounts(ipo, ipoAllots);
-    var cats = {};
-    ipoAllots.forEach(function(a){ (cats[a.category] = cats[a.category] || []).push(a); });
-    var soloAll = {};
-    Object.keys(cats).forEach(function(cat) {
-      var r = ratesForCategory(ipo.id, cat);
-      var s = PoolMath.panSolo(cats[cat], r.stcg, r.brok);
-      Object.keys(s).forEach(function(id){ soloAll[id] = s[id]; });
-    });
+    var ipoAllots = _allotsByIpo[ipo.id];
+    if (!ipoAllots || !ipoAllots.length) return;
+    var cached = ipoCache && ipoCache[ipo.id];
+    var poolAmts  = cached ? cached.pool  : ipoPoolAmounts(ipo, ipoAllots);
+    var bonusAmts = cached ? cached.bonus : ipoBonusAmounts(ipo, ipoAllots);
+    var soloAll   = cached ? cached.solo  : null;
+    if (!soloAll) {
+      soloAll = {};
+      var cats = {};
+      ipoAllots.forEach(function(a){ (cats[a.category] = cats[a.category] || []).push(a); });
+      Object.keys(cats).forEach(function(cat) {
+        var r = ratesForCategory(ipo.id, cat);
+        var s = PoolMath.panSolo(cats[cat], r.stcg, r.brok);
+        Object.keys(s).forEach(function(id){ soloAll[id] = s[id]; });
+      });
+    }
     ipoAllots.forEach(function(a) {
       var hp = _panById[a.pan];
       if (!hp) return;
-      // poolAmts/bonus/solo are keyed by allotment id (a.id); PAN totals are
-      // keyed by the PAN id. Each PAN has one allotment row per IPO.
       var holder = touch(a.pan);
-      holder.profit += (bonusAmts[a.id] || 0);   // allotted-PAN bonus → holder PAN
-      holder.solo   += (soloAll[a.id] || 0);     // standalone value stays with the holder
+      holder.profit += (bonusAmts[a.id] || 0);
+      holder.solo   += (soloAll[a.id] || 0);
       holder.apps++;
-      // Pool share split among the funding PANs; each slice credits its own PAN.
       contributorSlices(a, poolAmts[a.id] || 0, hp.member).forEach(function(s) {
-        var pid = s.pan || a.pan;                // legacy member-only slice → holder PAN
+        var pid = s.pan || a.pan;
         touch(pid).profit += s.amount;
         if (pid !== a.pan) { touch(pid).backer = true; holder.received = true; }
       });
@@ -1402,12 +1426,7 @@ function computePanProfits() {
 
   return _pans.map(function(p) {
     var t = totals[p.id] || { profit: 0, solo: 0, apps: 0, received: false, backer: false };
-    var m = _members.find(function(x){ return x.id === p.member; });
-    // The "vs solo" comparison measures the category-pool effect, not the
-    // capital arrangement. Suppress it when funding muddies the figure — a
-    // holder PAN that others funded (keeps less than it generated), or a pure
-    // backer PAN (no standalone application of its own) — so the delta can't
-    // read as a loss or an inflated gain.
+    var m = _memberById[p.member];
     var hideSolo = t.received || (t.apps === 0 && t.backer);
     return { id: p.id, pan: p.pan, holder: p.holder, memberName: m ? m.name : '',
              avatarHue: m ? m.avatarHue : 200, you: !!(m && m.you),
@@ -1420,12 +1439,13 @@ function computePanProfits() {
 // contributed to their net, using the same category PoolMath the pool and
 // settlement screens use (so it reconciles exactly). Newest first.
 function memberIpoEarnings(memberId) {
-  var myPanIds = _pans.filter(function(p){ return p.member === memberId; }).map(function(p){ return p.id; });
+  var myPanSet = {};
+  _pans.forEach(function(p){ if (p.member === memberId) myPanSet[p.id] = true; });
   var out = [];
   _ipos.forEach(function(ipo) {
     var ipoAllots = allotsOfIpo(ipo.id);
     if (!ipoAllots.length) return;
-    var mine = ipoAllots.filter(function(a){ return myPanIds.indexOf(a.pan) >= 0; });
+    var mine = ipoAllots.filter(function(a){ return !!myPanSet[a.pan]; });
 
     // Net is this member's take for the IPO AFTER internal pooling — their
     // share of their own PANs plus any share from PANs they backed.
@@ -1508,15 +1528,25 @@ function toDateOrNull(s) {
 // Needs at least one negative and one positive amount to have a solution.
 // Returns a decimal rate (0.42 = 42%/yr), or null if it can't be solved.
 function xirr(cashflows) {
-  var flows = (cashflows || []).filter(function(c){ return c && c.date && isFinite(c.amount) && c.amount !== 0; });
+  // Collapse legs sharing the exact same timestamp before solving so pool/member
+  // XIRR doesn't evaluate Math.pow across thousands of duplicate-date terms.
+  var byTs = {}, merged = [];
+  (cashflows || []).forEach(function(c) {
+    if (!c || !c.date || !isFinite(c.amount) || c.amount === 0) return;
+    var ts = c.date.getTime();
+    if (!isFinite(ts)) return;
+    if (byTs[ts]) { byTs[ts].amount += c.amount; }
+    else { var obj = { date: c.date, ts: ts, amount: c.amount }; byTs[ts] = obj; merged.push(obj); }
+  });
+  var flows = merged.filter(function(c){ return c.amount !== 0; });
   if (flows.length < 2) return null;
   var hasNeg = flows.some(function(c){ return c.amount < 0; });
   var hasPos = flows.some(function(c){ return c.amount > 0; });
   if (!hasNeg || !hasPos) return null;
 
-  var sorted = flows.slice().sort(function(a, b){ return a.date - b.date; });
-  var d0 = sorted[0].date;
-  var years = sorted.map(function(c){ return (c.date - d0) / 86400000 / 365; });
+  var sorted = flows.sort(function(a, b){ return a.ts - b.ts; });
+  var d0 = sorted[0].ts;
+  var years = sorted.map(function(c){ return (c.ts - d0) / 86400000 / 365; });
 
   function npv(rate) {
     var sum = 0;
@@ -1594,7 +1624,7 @@ window.xirr = xirr;
 // their own date instead -- deferring the date alone, even with zero
 // growth, would still change the solved rate, so idleRate === 0 has to skip
 // deferral entirely, not just apply a 1.0 growth factor.
-function buildXirrLegs() {
+function buildXirrLegs(ipoCache) {
   var today = new Date(); today.setHours(0, 0, 0, 0);
   var idleRate = poolSetting('idleRate');
 
@@ -1630,18 +1660,16 @@ function buildXirrLegs() {
   });
 
   _ipos.forEach(function(ipo) {
-    var ipoAllots = allotsOfIpo(ipo.id);
-    if (!ipoAllots.length) return;
-    var pool = _pools.find(function(p){ return p.ipo === ipo.id; });
+    var ipoAllots = _allotsByIpo[ipo.id];
+    if (!ipoAllots || !ipoAllots.length) return;
+    var pool = _poolByIpo[ipo.id];
 
-    // Use the same SME-aware pool share and bonus math as buildFinalizePayload
-    // and computeMemberProfits/computePanProfits so XIRR reflects SME lot-split
-    // pooling and opt-outs accurately.
-    var poolAmts  = ipoPoolAmounts(ipo, ipoAllots);
-    var bonusAmts = ipoBonusAmounts(ipo, ipoAllots);
+    var cached = ipoCache && ipoCache[ipo.id];
+    var poolAmts  = cached ? cached.pool  : ipoPoolAmounts(ipo, ipoAllots);
+    var bonusAmts = cached ? cached.bonus : ipoBonusAmounts(ipo, ipoAllots);
 
     var settleDateFor = function(memberId, category) {
-      var s = pool && _settlements.find(function(x){ return x.pool === pool.id && x.member === memberId && x.category === category; });
+      var s = pool && _settlementByKey[pool.id + '|' + memberId + '|' + category];
       if (s && s.status === 'Paid') return parseLocalDate(s.date) || today;
       return today;
     };
@@ -1706,14 +1734,14 @@ function buildXirrLegs() {
 // exactly to the member aggregate PoolMath itself would give), so byMember
 // and pool are plain unions of the relevant PANs' legs -- no separate
 // aggregate leg, and nothing to double-count.
-function computeXirrData() {
-  var legs = buildXirrLegs();
+function computeXirrData(ipoCache) {
+  var legs = buildXirrLegs(ipoCache);
   var byMember = {}, byPan = {};
   legs.forEach(function(l) {
     if (l.memberId != null) (byMember[l.memberId] = byMember[l.memberId] || []).push(l);
     if (l.panId    != null) (byPan[l.panId]       = byPan[l.panId]       || []).push(l);
   });
-  var rate = function(arr) { return xirr(arr.map(function(l){ return { date: l.date, amount: l.amount }; })); };
+  var rate = function(arr) { return xirr(arr); };
 
   var out = { pool: rate(legs), byMember: {}, byPan: {} };
   Object.keys(byMember).forEach(function(mid){ out.byMember[mid] = rate(byMember[mid]); });
@@ -1753,110 +1781,53 @@ async function fetchAll(build) {
   }
 }
 
-async function loadDB() {
-  var sb = window.sb;
+var DB_CACHE_KEY = 'ipopool_db_cache_v1';
 
-  // Resolve current user
-  var userRes = await sb.auth.getUser();
-  await loadPoolSettings();
-  _currentUid = userRes.data.user ? userRes.data.user.id : null;
-
-  // Fetch all tables in parallel
-  var [membersRes, pansRes, iposRes, allotRes, poolsRes, settleRes] = await Promise.all([
-    fetchAll(function(){ return sb.from('members').select('*').order('name').order('id'); }),
-    fetchAll(function(){ return sb.from('pan_accounts').select('*').order('holder_name').order('id'); }),
-    fetchAll(function(){ return sb.from('ipos').select('*').order('open_date', { ascending: false }).order('id'); }),
-    fetchAll(function(){ return sb.from('allotments').select('*, applications!inner(ipo_id, pan_id, category, lots)').order('id'); }),
-    fetchAll(function(){ return sb.from('profit_pools').select('*').order('id'); }),
-    fetchAll(function(){ return sb.from('settlements').select('*, profit_pools!inner(ipo_id)').order('created_at', { ascending: false }).order('id'); }),
-  ]);
-
-  // If ANY table failed, abort rather than render a confident but partial
-  // picture (e.g. IPOs present but allotments silently empty). The caller
-  // surfaces this and offers a retry.
-  var failed = [membersRes, pansRes, iposRes, allotRes, poolsRes, settleRes]
-    .filter(function(r){ return r.error; });
-  if (failed.length) {
-    failed.forEach(function(r){ console.error('[IPOPool DB]', r.error.message); });
-    throw new Error(failed[0].error.message || 'Failed to load pool data.');
-  }
-
-  _members     = txMembers    (membersRes.data  || []);
-  _pans        = txPans       (pansRes.data     || []);
-  _ipos        = sortIposByRecency(txIpos(iposRes.data || []));
-
-  // Internal group pooling (migration 022). Fetched separately and resiliently
-  // so a database without the table/column still loads — the maps stay empty,
-  // which means "no internal pooling" (every PAN keeps its own share).
-  _contributorsByApp = {}; _fundingModeByApp = {};
+function saveDBCache() {
+  if (!_currentUid) return;
   try {
-    var contribRes = await fetchAll(function(){ return sb.from('application_contributors').select('*').order('id'); });
-    if (!contribRes.error) (contribRes.data || []).forEach(function(r) {
-      (_contributorsByApp[r.application_id] = _contributorsByApp[r.application_id] || [])
-        .push({ pan: r.pan_id || null, member: r.member_id, amount: r.amount != null ? parseFloat(r.amount) : null });
-    });
-    var fundRes = await fetchAll(function(){ return sb.from('applications').select('id, funding_mode').order('id'); });
-    if (!fundRes.error) (fundRes.data || []).forEach(function(r){ if (r.funding_mode) _fundingModeByApp[r.id] = r.funding_mode; });
-  } catch (e) { /* pre-migration-022: no internal pooling */ }
+    localStorage.setItem(DB_CACHE_KEY, JSON.stringify({
+      v: 1,
+      uid: _currentUid,
+      poolSettings: _poolSettings,
+      members: _members,
+      pans: _pans,
+      ipos: _ipos,
+      allotments: _allotments,
+      pools: _pools,
+      settlements: _settlements,
+      contributorsByApp: _contributorsByApp,
+      fundingModeByApp: _fundingModeByApp,
+    }));
+  } catch (e) { /* quota exceeded or private mode — ignore */ }
+}
 
-  _allotments  = [];
-  rebuildIndexes();                                  // txAllotments looks IPOs up
-  _allotments  = txAllotments (allotRes.data    || []);
+function clearDBCache() {
+  try { localStorage.removeItem(DB_CACHE_KEY); } catch (e) {}
+}
+window.clearDBCache = clearDBCache;
+
+function buildDerivedAndSetDB() {
   rebuildIndexes();
-  _pools       = txPools      (poolsRes.data    || []);
-  _settlements = txSettlements(settleRes.data   || []);
-
-  // The stored ipos.status is never advanced past its 'Upcoming' default, so
-  // derive a live status from the IPO's dates and real activity instead.
+  var today = new Date(); today.setHours(0, 0, 0, 0);
   _ipos = _ipos.map(function(ipo) {
-    return Object.assign({}, ipo, { status: deriveIpoStatus(ipo, allotsOfIpo(ipo.id), _pools) });
+    return Object.assign({}, ipo, { status: deriveIpoStatus(ipo, _allotsByIpo[ipo.id] || [], _pools, today, _poolByIpo) });
   });
-  rebuildIndexes();                                  // _ipos objects were replaced
+  rebuildIndexes();
 
+  var ipoCache = buildIpoMathCache();
   var charts = computeCharts();
-  var xirrData = computeXirrData();
+  var xirrData = computeXirrData(ipoCache);
   var kpis = computeKpis();
   kpis.xirr = xirrData.pool;
-  var memberProfits = computeMemberProfits().map(function(m) {
+  var memberProfits = computeMemberProfits(ipoCache).map(function(m) {
     return Object.assign({}, m, { xirr: xirrData.byMember[m.id] != null ? xirrData.byMember[m.id] : null });
   });
-  var panProfits = computePanProfits().map(function(p) {
+  var panProfits = computePanProfits(ipoCache).map(function(p) {
     return Object.assign({}, p, { xirr: xirrData.byPan[p.id] != null ? xirrData.byPan[p.id] : null });
   });
 
-  window.DB = {
-    fmtINR:       fmtINR,
-    initials:     initials,
-    members:      _members,
-    pans:         _pans,
-    ipos:         _ipos,
-    allotments:   _allotments,
-    pools:        activePools(),
-    settlements:  _settlements,
-    kpis:         kpis,
-    monthlyProfit: charts.monthlyProfit,
-    smeVsMain:    charts.smeVsMain,
-    allotHistory: charts.allotHistory,
-    profitByIpo:  charts.profitByIpo,
-    categoryStats: computeCategoryStats(),
-    memberProfits: memberProfits,
-    panProfits:   panProfits,
-
-    me:     _members.find(function(m){ return m.you; }) || null,
-    ipo:    function(id){ return _ipoById[id]; },
-    member: function(id){ return _members.find(function(m){ return m.id === id; }); },
-    pan:    function(id){ return _panById[id]; },
-    allotsOfIpo: allotsOfIpo,
-    allotsOfPan: allotsOfPan,
-    memberIpoEarnings: memberIpoEarnings,
-    // Internal group pooling: funding group for one application.
-    fundingFor: function(appId) {
-      return { mode: _fundingModeByApp[appId] || null, contributors: (_contributorsByApp[appId] || []).slice() };
-    },
-
-    // ── Mutations ──────────────────────────────────────────────────────────────
-    mutations: {
-
+  var mutations = window.DB && window.DB.mutations ? window.DB.mutations : {
       // ─── Members ────────────────────────────────────────────────────────────
       async addMember(fields) {
         var { data, error } = await window.sb.from('members').insert({
@@ -1868,9 +1839,12 @@ async function loadDB() {
           is_admin:   fields.isAdmin    || false,
         }).select().single();
         if (error) throw error;
-        _members.push(txMembers([data])[0]);
+        var added = txMembers([data])[0];
+        _members.push(added);
+        rebuildIndexes();
         window.DB.members = _members;
-        return txMembers([data])[0];
+        saveDBCache();
+        return added;
       },
 
       async deleteMember(id) {
@@ -1878,7 +1852,9 @@ async function loadDB() {
         if (error) throw error;
         if (!data || data.length === 0) throw new Error('Delete failed — no rows removed (check admin permissions).');
         _members = _members.filter(function(m){ return m.id !== id; });
+        rebuildIndexes();
         window.DB.members = _members;
+        saveDBCache();
       },
 
       async updateMember(id, fields) {
@@ -1888,8 +1864,10 @@ async function loadDB() {
         if (error) throw error;
         var idx = _members.findIndex(function(m){ return m.id === id; });
         if (idx !== -1) _members[idx] = Object.assign({}, _members[idx], txMembers([data])[0]);
+        rebuildIndexes();
         window.DB.members = _members;
         window.DB.me = _members.find(function(m){ return m.you; }) || null;
+        saveDBCache();
       },
 
       // ─── PANs ────────────────────────────────────────────────────────────────
@@ -1909,9 +1887,10 @@ async function loadDB() {
         }
         if (res.error) throw res.error;
         var data = res.data;
-        _pans.push(txPans([data])[0]);
-        window.DB.pans = _pans; rebuildIndexes();
-        return txPans([data])[0];
+        var added = txPans([data])[0];
+        _pans.push(added);
+        window.DB.pans = _pans; rebuildIndexes(); saveDBCache();
+        return added;
       },
 
       async deletePan(id) {
@@ -1919,7 +1898,7 @@ async function loadDB() {
         if (error) throw error;
         if (!data || data.length === 0) throw new Error('Delete failed — no rows removed (check admin permissions).');
         _pans = _pans.filter(function(p){ return p.id !== id; });
-        window.DB.pans = _pans; rebuildIndexes();
+        window.DB.pans = _pans; rebuildIndexes(); saveDBCache();
       },
 
       // ─── Pool settings (migration 019) ───────────────────────────────────
@@ -1931,9 +1910,6 @@ async function loadDB() {
         });
         var row = { id: 1, updated_at: new Date().toISOString() };
         Object.keys(SETTING_COLUMNS).forEach(function(k) { row[SETTING_COLUMNS[k]] = vals[k]; });
-        // Extra market holidays (migration 027). Stored as normalised dates,
-        // one per line; kept locally too so a database without 027 still
-        // uses them on this device.
         var holidaysLocalOnly = false;
         if (vals.marketHolidays !== undefined) {
           var holText = parseHolidayList(vals.marketHolidays).join('\n');
@@ -1953,7 +1929,12 @@ async function loadDB() {
           throw error;
         }
         if (!data || data.length === 0) throw new Error('Save failed — no rows updated (check admin permissions).');
-        await loadDB();
+        _poolSettings = data[0] || _poolSettings;
+        _poolSettingsLoaded = true;
+        try { localStorage.setItem(SETTINGS_CACHE_KEY, JSON.stringify(_poolSettings)); } catch (e) {}
+        setExtraHolidays(extraHolidaysText());
+        buildDerivedAndSetDB();
+        saveDBCache();
         if (holidaysLocalOnly) throw new Error('Settings saved, but the extra market holidays are on this device only. Run migration 027_market_holidays.sql in Supabase to share them.');
       },
 
@@ -1979,7 +1960,7 @@ async function loadDB() {
         var data = res.data;
         var idx = _pans.findIndex(function(p){ return p.id === id; });
         if (idx !== -1) _pans[idx] = Object.assign({}, _pans[idx], txPans([data])[0]);
-        window.DB.pans = _pans; rebuildIndexes();
+        window.DB.pans = _pans; rebuildIndexes(); saveDBCache();
       },
 
       // ─── IPOs ────────────────────────────────────────────────────────────────
@@ -2011,8 +1992,8 @@ async function loadDB() {
         if (res.error) throw res.error;
         var transformed = txIpos([res.data])[0];
         _ipos.unshift(transformed);
-        sortIposByRecency(_ipos);   // a backdated open/list date shouldn't jump the queue
-        window.DB.ipos = _ipos; rebuildIndexes();
+        sortIposByRecency(_ipos);
+        window.DB.ipos = _ipos; rebuildIndexes(); saveDBCache();
         return transformed;
       },
 
@@ -2023,12 +2004,10 @@ async function loadDB() {
         if (fields.type          != null) updates.type          = fields.type;
         if (fields.bandHigh      != null) updates.band_high     = fields.bandHigh;
         if (fields.lotSize       != null) updates.lot_size      = fields.lotSize;
-        // Keep lot_value in step with its two inputs, so correcting a price or
-        // lot size on an existing IPO also repairs invested/ROI.
         if (fields.lotValue != null) {
           updates.lot_value = fields.lotValue;
         } else if (fields.lotSize != null || fields.bandHigh != null) {
-          var cur = _ipos.find(function(i){ return i.id === id; }) || {};
+          var cur = _ipoById[id] || {};
           var lv  = deriveLotValue(fields.lotSize  != null ? fields.lotSize  : cur.lotSize,
                                    fields.bandHigh != null ? fields.bandHigh : cur.bandHigh);
           if (lv != null) updates.lot_value = lv;
@@ -2037,14 +2016,10 @@ async function loadDB() {
         if (fields.listPrice     != null) updates.list_price    = fields.listPrice;
         if (fields.listGain      != null) updates.list_gain_pct = fields.listGain;
         if (fields.subscription  != null) updates.subscription  = fields.subscription;
-        // Dates: presence-based so any of them can be entered, corrected, or
-        // cleared (empty → null). Only saveEditIpo calls updateIpo, and it always
-        // sends these keys. ISO YYYY-MM-DD strings map straight to DATE columns.
         if ('openDate'  in fields) updates.open_date  = fields.openDate  || null;
         if ('closeDate' in fields) updates.close_date = fields.closeDate || null;
         if ('allotDate' in fields) updates.allot_date = fields.allotDate || null;
         if ('listDate'  in fields) updates.list_date  = fields.listDate  || null;
-        // SME lot caps (migration 021): empty → null (derive from applicants).
         var capUpdates = {};
         if ('retailLots' in fields) capUpdates.retail_lots = fields.retailLots || null;
         if ('shniLots'   in fields) capUpdates.shni_lots   = fields.shniLots   || null;
@@ -2055,7 +2030,7 @@ async function loadDB() {
         if (res.error) throw res.error;
         var t = txIpos([res.data])[0];
         _ipos = _ipos.map(function(i){ return i.id === id ? t : i; });
-        window.DB.ipos = _ipos; rebuildIndexes();
+        window.DB.ipos = _ipos; rebuildIndexes(); saveDBCache();
         return t;
       },
 
@@ -2064,12 +2039,10 @@ async function loadDB() {
         if (error) throw error;
         if (!data || data.length === 0) throw new Error('Delete failed — no rows removed (check admin permissions).');
         _ipos = _ipos.filter(function(i){ return i.id !== id; });
-        window.DB.ipos = _ipos; rebuildIndexes();
+        window.DB.ipos = _ipos; rebuildIndexes(); saveDBCache();
       },
 
       // ─── Allotments ──────────────────────────────────────────────────────────
-      // Record who applied (before allotment results are known).
-      // rows: [{ panId, category }]
       async addApplications(ipoId, rows) {
         for (var i = 0; i < rows.length; i++) {
           var row = rows[i];
@@ -2086,14 +2059,12 @@ async function loadDB() {
             );
           if (allotErr) throw allotErr;
         }
-        await loadDB();
+        await refreshIpo(ipoId);
       },
 
-      // rows: [{ panId, category, status, shares, gain }]
       async importAllotments(ipoId, rows) {
         for (var i = 0; i < rows.length; i++) {
           var row = rows[i];
-          // Upsert application
           var { data: app, error: appErr } = await window.sb.from('applications')
             .upsert(
               { ipo_id: ipoId, pan_id: row.panId, category: row.category, lots: row.lots || 1 },
@@ -2101,7 +2072,6 @@ async function loadDB() {
             ).select().single();
           if (appErr) throw appErr;
 
-          // Upsert allotment
           var { error: allotErr } = await window.sb.from('allotments')
             .upsert(
               { application_id: app.id, status: row.status, shares: row.shares || 0, gain: row.gain || 0, checked_at: new Date().toISOString() },
@@ -2110,23 +2080,15 @@ async function loadDB() {
           if (allotErr) throw allotErr;
         }
 
-        // Ensure a profit_pool row exists for this IPO — but only if at least one
-        // PAN was actually allotted. An all-"not allotted" import has nothing to
-        // distribute, so it must not create an empty "Distributing" pool.
         if (rows.some(function(r){ return r.status === 'allotted'; })) {
           await window.sb.from('profit_pools')
             .upsert({ ipo_id: ipoId, status: 'Distributing' }, { onConflict: 'ipo_id' });
         }
 
-        await loadDB();
+        await refreshIpo(ipoId);
       },
 
-      // Save changed statuses for an IPO's allotments
-      // changes: [{ id: allotmentId, status, shares, gain }]
       async saveAllotmentChanges(changes) {
-        // Lots applied lives on the application row. Written first, directly
-        // (admin RLS), so it saves whichever version of the 018 function the
-        // database has.
         for (var li = 0; li < changes.length; li++) {
           var lc = changes[li];
           if (lc.lots == null || !lc.appId) continue;
@@ -2136,23 +2098,25 @@ async function loadDB() {
           if (lotRes.error) throw lotRes.error;
           if (!lotRes.data || lotRes.data.length === 0) throw new Error('Save failed — no rows updated (check admin permissions).');
         }
-        // One transaction on the server (migration 018): every row saves or
-        // none does, so a dropped connection can't leave an IPO half-saved.
+        var ipoIds = new Set(changes.map(function(c) {
+          var a = _allotments.find(function(x){ return x.id === c.id; });
+          return a ? a.ipo : null;
+        }).filter(Boolean));
         var rpcRows = changes.map(function(c) {
           return { id: c.id, app_id: c.appId, category: c.category, status: c.status,
                    shares: c.shares || 0, gain: c.gain || 0,
                    sell_price: c.sellPrice != null ? c.sellPrice : null };
         });
         var rpc = await window.sb.rpc('save_allotment_changes', { p_rows: rpcRows });
-        if (!rpc.error) { await loadDB(); return; }
-        // Database not migrated yet -> fall back to the old row-by-row save.
-        // Any other error is real and must surface.
+        if (!rpc.error) {
+          if (ipoIds.size === 1) await refreshIpo(Array.from(ipoIds)[0]);
+          else await loadDB({ uid: _currentUid });
+          return;
+        }
         var missing = rpc.error.code === 'PGRST202' || /could not find the function/i.test(rpc.error.message || '');
         if (!missing) throw rpc.error;
         for (var i = 0; i < changes.length; i++) {
           var c = changes[i];
-          // Category lives on the application, not the allotment — update it there
-          // when the admin re-categorised the applicant (e.g. Retail → sHNI).
           if (c.category != null && c.appId) {
             var prev = _allotments.find(function(x){ return x.id === c.id; });
             if (!prev || prev.category !== c.category) {
@@ -2167,16 +2131,8 @@ async function loadDB() {
           if (error) throw error;
           if (!data || data.length === 0) throw new Error('Save failed — no rows updated (check admin permissions).');
         }
-        // Ensure a profit_pool row exists for each affected IPO so the Pool screen
-        // can show it — but only when that IPO will have ≥1 allotted PAN after
-        // this edit. Otherwise (e.g. all marked "not allotted") there is nothing
-        // to distribute and we must not create an empty "Distributing" pool.
         var changeStatus = {};
         changes.forEach(function(c){ changeStatus[c.id] = c.status; });
-        var ipoIds = new Set(changes.map(function(c) {
-          var a = _allotments.find(function(x){ return x.id === c.id; });
-          return a ? a.ipo : null;
-        }).filter(Boolean));
         for (var ipoId of ipoIds) {
           var willHaveAllot = _allotments.some(function(a) {
             if (a.ipo !== ipoId) return false;
@@ -2188,7 +2144,8 @@ async function loadDB() {
               .upsert({ ipo_id: ipoId, status: 'Distributing' }, { onConflict: 'ipo_id' });
           }
         }
-        await loadDB();
+        if (ipoIds.size === 1) await refreshIpo(Array.from(ipoIds)[0]);
+        else await loadDB({ uid: _currentUid });
       },
 
       async removeApplicant(allotmentId) {
@@ -2200,13 +2157,9 @@ async function loadDB() {
         var { data: apd, error: ape } = await window.sb.from('applications').delete().eq('id', allot.appId).select();
         if (ape) throw ape;
         if (!apd || apd.length === 0) throw new Error('Delete failed — no rows removed (check admin permissions).');
-        await loadDB();
+        await refreshIpo(allot.ipo);
       },
 
-      // ─── Internal group pooling (migration 022) ────────────────────────────
-      // Set the funding group for one application. mode: 'equal' | 'amount' |
-      // null (off). contributors: [{ memberId, amount }] — the holder is always
-      // included by the math, so the UI may omit or include them.
       async setFunding(appId, mode, contributors) {
         var { error: modeErr } = await window.sb.from('applications')
           .update({ funding_mode: mode || null }).eq('id', appId);
@@ -2215,7 +2168,6 @@ async function loadDB() {
           if (/check constraint|funding_mode_check/i.test(modeErr.message || '')) throw new Error('Run migration 023 in Supabase to enable the % and PAN-count split modes.');
           throw modeErr;
         }
-        // Replace the contributor rows for this application.
         var { error: delErr } = await window.sb.from('application_contributors').delete().eq('application_id', appId);
         if (delErr && !isMissingColumn(delErr, 'application_contributors')) throw delErr;
         if (mode && contributors && contributors.length) {
@@ -2229,35 +2181,18 @@ async function loadDB() {
             throw insErr;
           }
         }
-        await loadDB();
+        var allot = _allotments.find(function(a){ return a.appId === appId; });
+        if (allot) await refreshIpo(allot.ipo);
+        else await loadDB({ uid: _currentUid });
       },
 
-      // Generate settlement rows for an IPO from the current pool math.
-      // rows:    [{ memberId, category, pans, amount, bonusAmount }] — family-
-      //          level, amount is pool share + bonusAmount combined (unchanged
-      //          meaning), bonusAmount just records how much of it was bonus.
-      // panRows: [{ panId, category, poolShare, bonusAmount }] — same finalize
-      //          snapshot, one row per PAN instead of per family, for the
-      //          member portal's individual breakdown. Optional: omitted (or
-      //          unsupported before migration 011) simply skips this table.
-      // rates:   { stcgRate, brokerage } — captured on the pool so the ledger
-      //          shows the same numbers on every device.
-      // Already-Paid settlements are preserved: re-finalizing never resets a
-      // payment back to Pending or changes its recorded amount/date.
       async createSettlements(ipoId, rows, rates, panRows, opts) {
-        // Upsert WITHOUT status: a fresh pool gets the column default
-        // ('Distributing'), and re-finalizing never downgrades a Settled pool —
-        // the real status is reconciled from the ledger rows at the end.
         var { data: poolData, error: poolErr } = await window.sb.from('profit_pools')
           .upsert({ ipo_id: ipoId }, { onConflict: 'ipo_id' })
           .select().single();
         if (poolErr) throw poolErr;
         var pool = txPools([poolData])[0];
 
-        // Persist the rates used, so the ledger is identical on every device.
-        // Best-effort: if migration 003/009 (stcg_rate/brokerage/bonus_rate
-        // columns) hasn't been applied yet, finalize still succeeds and falls
-        // back to local settings for display.
         if (rates) {
           var { error: rateErr } = await window.sb.from('profit_pools')
             .update({ stcg_rate: rates.stcgRate, brokerage: rates.brokerage, bonus_rate: rates.bonusRate })
@@ -2265,7 +2200,6 @@ async function loadDB() {
           if (rateErr) console.warn('[IPOPool] pool rate columns missing — run migrations 003/009:', rateErr.message);
         }
 
-        // Which (member, category) settlements are already Paid — leave untouched.
         var { data: existing, error: exErr } = await window.sb.from('settlements')
           .select('id, member_id, category, status').eq('pool_id', pool.id);
         if (exErr) throw exErr;
@@ -2278,7 +2212,7 @@ async function loadDB() {
         for (var i = 0; i < rows.length; i++) {
           var r = rows[i];
           newKeys[r.memberId + '|' + r.category] = true;
-          if (paid[r.memberId + '|' + r.category]) continue;   // don't un-pay
+          if (paid[r.memberId + '|' + r.category]) continue;
           var payload = {
             pool_id:      pool.id,
             member_id:    r.memberId,
@@ -2290,10 +2224,6 @@ async function loadDB() {
           };
           var { error } = await window.sb.from('settlements').upsert(payload, { onConflict: 'pool_id,member_id,category' });
           if (error && /bonus_amount/i.test(error.message || '')) {
-            // Best-effort like the rate columns above: an older schema without
-            // this column (migration 011 not yet run) must not block finalize
-            // entirely -- retry without it so the core payout still gets
-            // written; the bonus/pool-share split just won't show yet.
             console.warn('[IPOPool] settlements.bonus_amount column missing — run migration 011:', error.message);
             delete payload.bonus_amount;
             var retry = await window.sb.from('settlements').upsert(payload, { onConflict: 'pool_id,member_id,category' });
@@ -2303,10 +2233,6 @@ async function loadDB() {
           }
         }
 
-        // Per-PAN breakdown (migration 011+). Best-effort like the rate columns
-        // above: an older schema without this table just skips it, finalize
-        // still succeeds -- the family-level settlements row is what actually
-        // pays out, this is purely an informational breakdown of it.
         if (panRows && panRows.length) {
           var panNewKeys = {};
           for (var p = 0; p < panRows.length; p++) {
@@ -2332,8 +2258,6 @@ async function loadDB() {
           }
         }
 
-        // Remove stale Pending rows no longer in the finalized set (e.g. a member
-        // whose corrected allotment dropped their share to 0). Paid rows are kept.
         for (var j = 0; j < (existing || []).length; j++) {
           var ex = existing[j];
           if (ex.status === 'Paid') continue;
@@ -2342,12 +2266,6 @@ async function loadDB() {
           if (delErr) throw delErr;
         }
 
-        // Reconcile the pool status from what the ledger actually holds now:
-        // every payable row is Paid → Settled, otherwise Distributing. A finalize
-        // that produced NO payable rows (an IPO that made no profit — allotted
-        // shares sold at cost) also counts as settled: there is nothing left to
-        // distribute, so the pool should leave the active list rather than sit in
-        // "Distributing" forever.
         var { data: after, error: afterErr } = await window.sb.from('settlements')
           .select('status').eq('pool_id', pool.id);
         if (!afterErr) {
@@ -2355,22 +2273,9 @@ async function loadDB() {
           await window.sb.from('profit_pools')
             .update({ status: allPaid ? 'Settled' : 'Distributing' }).eq('id', pool.id);
         }
-        // Callers doing many of these in a row (backfillSettlementBreakdown)
-        // pass skipReload and reload once at the end themselves, rather than
-        // this refetching the entire dataset after every single IPO.
-        if (!opts || !opts.skipReload) await loadDB();
+        if (!opts || !opts.skipReload) await refreshIpo(ipoId);
       },
 
-      // One-time repair: re-runs Finalize's exact computation (buildFinalizePayload)
-      // for every IPO that already has settlement rows, so ones finalized before
-      // migration 011 added the per-PAN settlement_pans table (or before this app
-      // started passing panRows) get it backfilled. Without this, a member's
-      // "Individual profit" breakdown on the member portal silently omits any
-      // IPO whose settlement predates that table -- the family total (read from
-      // `settlements`, always complete) stays correct, but the per-PAN rows next
-      // to it undercount. Already-Paid settlement amounts are never touched
-      // (createSettlements preserves them); this only ever adds/corrects the
-      // per-PAN breakdown and any still-Pending rows.
       async backfillSettlementBreakdown() {
         var ipoIds = Array.from(new Set(_settlements.map(function(s){ return s.ipo; })));
         var result = { total: ipoIds.length, updated: 0, skipped: 0, failed: [] };
@@ -2385,7 +2290,7 @@ async function loadDB() {
             result.failed.push({ ipo: ipoId, message: (e && e.message) || String(e) });
           }
         }
-        await loadDB();
+        await loadDB({ uid: _currentUid });
         return result;
       },
 
@@ -2399,42 +2304,223 @@ async function loadDB() {
         _settlements = _settlements.map(function(s) {
           return s.id === settlementId ? Object.assign({}, s, { status: 'Paid', date: today }) : s;
         });
+        rebuildIndexes();
         window.DB.settlements = _settlements;
         window.DB.kpis        = computeKpis();
+        saveDBCache();
       },
 
       async markPoolSettled(ipoId) {
-        var pool = _pools.find(function(p){ return p.ipo === ipoId; });
+        var pool = _poolByIpo[ipoId] || _pools.find(function(p){ return p.ipo === ipoId; });
         if (!pool) return;
         var { data, error } = await window.sb.from('profit_pools').update({ status: 'Settled' }).eq('id', pool.id).select();
         if (error) throw error;
         if (!data || data.length === 0) throw new Error('Save failed — no rows updated (check admin permissions).');
         _pools = _pools.map(function(p){ return p.ipo === ipoId ? Object.assign({}, p, { status: 'Settled' }) : p; });
+        rebuildIndexes();
         window.DB.pools = activePools();
+        saveDBCache();
       },
-    },
-  };
-
-  // Every mutation already ends by calling loadDB() itself, so the admin who
-  // just made a change already sees fresh data through a normal re-render --
-  // no remount needed. Mark when that happens so the realtime listener (whose
-  // job is to catch changes made on OTHER devices) can skip the redundant,
-  // visually jarring full-screen remount it would otherwise trigger for the
-  // very client that just wrote the data. A multi-row save (e.g. bulk
-  // allotment edits) fires one realtime event per row, each far enough apart
-  // to dodge the short debounce below, so without this every row previously
-  // meant one more flicker.
-  Object.keys(window.DB.mutations).forEach(function(name) {
-    var orig = window.DB.mutations[name];
-    window.DB.mutations[name] = function() {
-      window.__lastLocalWriteAt = Date.now();
-      var result = orig.apply(this, arguments);
-      if (result && typeof result.then === 'function') {
-        result.then(function(){ window.__lastLocalWriteAt = Date.now(); }, function(){});
-      }
-      return result;
     };
+
+  if (!mutations.__wrappedWriteTimer) {
+    Object.keys(mutations).forEach(function(name) {
+      var orig = mutations[name];
+      mutations[name] = function() {
+        window.__lastLocalWriteAt = Date.now();
+        var result = orig.apply(this, arguments);
+        if (result && typeof result.then === 'function') {
+          result.then(function(){ window.__lastLocalWriteAt = Date.now(); }, function(){});
+        }
+        return result;
+      };
+    });
+    mutations.__wrappedWriteTimer = true;
+  }
+
+  window.DB = {
+    fmtINR:       fmtINR,
+    initials:     initials,
+    members:      _members,
+    pans:         _pans,
+    ipos:         _ipos,
+    allotments:   _allotments,
+    pools:        activePools(),
+    settlements:  _settlements,
+    kpis:         kpis,
+    monthlyProfit: charts.monthlyProfit,
+    smeVsMain:    charts.smeVsMain,
+    allotHistory: charts.allotHistory,
+    profitByIpo:  charts.profitByIpo,
+    categoryStats: computeCategoryStats(),
+    memberProfits: memberProfits,
+    panProfits:   panProfits,
+
+    me:     _members.find(function(m){ return m.you; }) || null,
+    ipo:    function(id){ return _ipoById[id]; },
+    member: function(id){ return _memberById[id]; },
+    pan:    function(id){ return _panById[id]; },
+    allotsOfIpo: allotsOfIpo,
+    allotsOfPan: allotsOfPan,
+    memberIpoEarnings: memberIpoEarnings,
+    fundingFor: function(appId) {
+      return { mode: _fundingModeByApp[appId] || null, contributors: (_contributorsByApp[appId] || []).slice() };
+    },
+    mutations: mutations,
+  };
+}
+
+function hydrateDBFromCache(uid) {
+  if (!uid) return false;
+  try {
+    var raw = localStorage.getItem(DB_CACHE_KEY);
+    if (!raw) return false;
+    var snap = JSON.parse(raw);
+    if (!snap || snap.v !== 1 || snap.uid !== uid) return false;
+    _currentUid        = uid;
+    _poolSettings      = snap.poolSettings || _poolSettings || {};
+    setExtraHolidays(extraHolidaysText());
+    _members           = snap.members || [];
+    _pans              = snap.pans || [];
+    _ipos              = snap.ipos || [];
+    _allotments        = snap.allotments || [];
+    _pools             = snap.pools || [];
+    _settlements       = snap.settlements || [];
+    _contributorsByApp = snap.contributorsByApp || {};
+    _fundingModeByApp  = snap.fundingModeByApp || {};
+    buildDerivedAndSetDB();
+    return true;
+  } catch (e) { return false; }
+}
+window.hydrateDBFromCache = hydrateDBFromCache;
+
+async function fetchAllots(sb, filterFn) {
+  var res = await fetchAll(function() {
+    var q = sb.from('allotments').select('*, applications!inner(ipo_id, pan_id, category, lots, funding_mode)').order('id');
+    return filterFn ? filterFn(q) : q;
   });
+  if (res.error && isMissingColumn(res.error, 'funding_mode')) {
+    res = await fetchAll(function() {
+      var q = sb.from('allotments').select('*, applications!inner(ipo_id, pan_id, category, lots)').order('id');
+      return filterFn ? filterFn(q) : q;
+    });
+  }
+  return res;
+}
+
+async function refreshIpo(ipoId) {
+  if (!ipoId || !window.DB) return loadDB({ uid: _currentUid });
+  var sb = window.sb;
+  var [ipoRes, allotRes, poolRes, settleRes] = await Promise.all([
+    sb.from('ipos').select('*').eq('id', ipoId),
+    fetchAllots(sb, function(q){ return q.eq('applications.ipo_id', ipoId); }),
+    sb.from('profit_pools').select('*').eq('ipo_id', ipoId),
+    sb.from('settlements').select('*, profit_pools!inner(ipo_id)').eq('profit_pools.ipo_id', ipoId).order('created_at', { ascending: false }).order('id'),
+  ]);
+  var failed = [ipoRes, allotRes, poolRes, settleRes].filter(function(r){ return r.error; });
+  if (failed.length) {
+    failed.forEach(function(r){ console.error('[IPOPool DB]', r.error.message); });
+    throw new Error(failed[0].error.message || 'Failed to refresh IPO.');
+  }
+
+  var oldAllots = _allotsByIpo[ipoId] || [];
+  var appIdsSet = {};
+  oldAllots.forEach(function(a){ if (a.appId) appIdsSet[a.appId] = true; });
+  var newAllotRows = allotRes.data || [];
+  var fundedAppIds = [];
+  newAllotRows.forEach(function(r) {
+    appIdsSet[r.application_id] = true;
+    delete _contributorsByApp[r.application_id];
+    delete _fundingModeByApp[r.application_id];
+    if (r.applications && r.applications.funding_mode) {
+      _fundingModeByApp[r.application_id] = r.applications.funding_mode;
+      fundedAppIds.push(r.application_id);
+    }
+  });
+  oldAllots.forEach(function(a) {
+    if (!newAllotRows.some(function(r){ return r.application_id === a.appId; })) {
+      delete _contributorsByApp[a.appId];
+      delete _fundingModeByApp[a.appId];
+    }
+  });
+  if (fundedAppIds.length) {
+    try {
+      var contribRes = await sb.from('application_contributors').select('*').in('application_id', fundedAppIds).order('id');
+      if (!contribRes.error) (contribRes.data || []).forEach(function(r) {
+        (_contributorsByApp[r.application_id] = _contributorsByApp[r.application_id] || [])
+          .push({ pan: r.pan_id || null, member: r.member_id, amount: r.amount != null ? parseFloat(r.amount) : null });
+      });
+    } catch (e) {}
+  }
+
+  var newIpos = txIpos(ipoRes.data || []);
+  _ipos = _ipos.filter(function(i){ return i.id !== ipoId; }).concat(newIpos);
+  sortIposByRecency(_ipos);
+  rebuildIndexes();
+  _allotments = _allotments.filter(function(a){ return a.ipo !== ipoId; }).concat(txAllotments(newAllotRows));
+  _pools = _pools.filter(function(p){ return p.ipo !== ipoId; }).concat(txPools(poolRes.data || []));
+  _settlements = _settlements.filter(function(s){ return s.ipo !== ipoId; }).concat(txSettlements(settleRes.data || []));
+
+  buildDerivedAndSetDB();
+  saveDBCache();
+}
+window.refreshIpo = refreshIpo;
+
+async function loadDB(opts) {
+  var sb = window.sb;
+  var hasUid = opts && opts.uid !== undefined;
+
+  // Fetch user (only if uid wasn't supplied by getSession), settings, and all
+  // tables in ONE parallel batch instead of sequential waterfalls.
+  var [userRes, , membersRes, pansRes, iposRes, allotRes, poolsRes, settleRes, contribRes] = await Promise.all([
+    hasUid ? Promise.resolve({ data: { user: { id: opts.uid } } }) : sb.auth.getUser(),
+    loadPoolSettings(),
+    fetchAll(function(){ return sb.from('members').select('*').order('name').order('id'); }),
+    fetchAll(function(){ return sb.from('pan_accounts').select('*').order('holder_name').order('id'); }),
+    fetchAll(function(){ return sb.from('ipos').select('*').order('open_date', { ascending: false }).order('id'); }),
+    fetchAllots(sb),
+    fetchAll(function(){ return sb.from('profit_pools').select('*').order('id'); }),
+    fetchAll(function(){ return sb.from('settlements').select('*, profit_pools!inner(ipo_id)').order('created_at', { ascending: false }).order('id'); }),
+    fetchAll(function(){ return sb.from('application_contributors').select('*').order('id'); })
+      .catch(function(){ return { data: [], error: null }; }),
+  ]);
+
+  _currentUid = (userRes && userRes.data && userRes.data.user) ? userRes.data.user.id : null;
+
+  // If ANY core table failed, abort rather than render a confident but partial
+  // picture (e.g. IPOs present but allotments silently empty).
+  var failed = [membersRes, pansRes, iposRes, allotRes, poolsRes, settleRes]
+    .filter(function(r){ return r.error; });
+  if (failed.length) {
+    failed.forEach(function(r){ console.error('[IPOPool DB]', r.error.message); });
+    throw new Error(failed[0].error.message || 'Failed to load pool data.');
+  }
+
+  _members     = txMembers    (membersRes.data  || []);
+  _pans        = txPans       (pansRes.data     || []);
+  _ipos        = sortIposByRecency(txIpos(iposRes.data || []));
+
+  _contributorsByApp = {}; _fundingModeByApp = {};
+  if (contribRes && !contribRes.error) {
+    (contribRes.data || []).forEach(function(r) {
+      (_contributorsByApp[r.application_id] = _contributorsByApp[r.application_id] || [])
+        .push({ pan: r.pan_id || null, member: r.member_id, amount: r.amount != null ? parseFloat(r.amount) : null });
+    });
+  }
+  (allotRes.data || []).forEach(function(r) {
+    if (r.applications && r.applications.funding_mode) {
+      _fundingModeByApp[r.application_id] = r.applications.funding_mode;
+    }
+  });
+
+  _allotments  = [];
+  rebuildIndexes();                                  // txAllotments looks IPOs up
+  _allotments  = txAllotments (allotRes.data    || []);
+  _pools       = txPools      (poolsRes.data    || []);
+  _settlements = txSettlements(settleRes.data   || []);
+
+  buildDerivedAndSetDB();
+  saveDBCache();
 }
 
 window.loadDB = loadDB;
@@ -2651,9 +2737,16 @@ window.MemberAPI = {
     return memberCall(auth, 'submit_applications_t', 'submit_applications', { p_ipo: ipoId, p_rows: rows });   // { ok:true, count:N }
   },
   summary: async function (auth) {
-    await loadPoolSettings();   // anon can read pool_settings (019)
-    // { name, total_profit, total_bonus, paid_profit, pending_profit, ipos_applied, pans_applied, allotments, rank, total_members, ipos:[...], pans:[...]|null (head only) }
-    return memberCall(auth, 'member_summary_t', 'member_summary', { p_idle_rate: poolSetting('idleRate') });
+    var sentRate = poolSetting('idleRate');
+    var [, summary] = await Promise.all([
+      loadPoolSettings(),
+      memberCall(auth, 'member_summary_t', 'member_summary', { p_idle_rate: sentRate }),
+    ]);
+    var freshRate = poolSetting('idleRate');
+    if (freshRate !== sentRate) {
+      return memberCall(auth, 'member_summary_t', 'member_summary', { p_idle_rate: freshRate });
+    }
+    return summary;
   },
   myIpoApplications: async function (auth, ipoId) {
     return (await memberCall(auth, 'my_ipo_applications_t', 'my_ipo_applications', { p_ipo: ipoId })) || [];   // [{ pan_id, category, lots, allot_status }]

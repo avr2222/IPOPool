@@ -27,15 +27,8 @@ function Logo({ size = 28, color = 'var(--brand)', light = false }) {
 
 // One tappable option on the login chooser (Admin Login / Member Login).
 function ChooserOption({ icon, title, subtitle, onClick, style }) {
-  const [h, setH] = useState(false);
   return (
-    <button onClick={onClick} onMouseEnter={() => setH(true)} onMouseLeave={() => setH(false)}
-      style={{
-        display: 'flex', alignItems: 'center', gap: 14, width: '100%', textAlign: 'left',
-        border: '1.5px solid ' + (h ? 'var(--brand)' : 'var(--border-strong)'), borderRadius: 'var(--r-md)',
-        padding: '16px 16px', background: h ? 'var(--brand-tint)' : 'var(--surface)', cursor: 'pointer', transition: 'all .15s',
-        ...style,
-      }}>
+    <button onClick={onClick} className="ui-chooser" style={style}>
       <div style={{ width: 40, height: 40, borderRadius: 'var(--r-sm)', background: 'var(--brand-tint)', display: 'grid', placeItems: 'center', flexShrink: 0 }}>
         <Icon name={icon} size={19} color="var(--brand)" />
       </div>
@@ -48,7 +41,7 @@ function ChooserOption({ icon, title, subtitle, onClick, style }) {
   );
 }
 
-function LoginScreen({ onLogin }) {
+function LoginScreen({ onLogin, onMemberLogin }) {
   const [mode,     setMode]     = useState(null);   // null = chooser, 'admin' = email/password form
   const [email,    setEmail]    = useState('');
   const [password, setPassword] = useState('');
@@ -64,7 +57,7 @@ function LoginScreen({ onLogin }) {
     setLoading(true);
     setErr('');
     try {
-      const { error } = await window.sb.auth.signInWithPassword({ email, password });
+      const { data, error } = await window.sb.auth.signInWithPassword({ email, password });
       if (error) {
         setErr(
           error.message.includes('Invalid login credentials')
@@ -73,7 +66,7 @@ function LoginScreen({ onLogin }) {
         );
         setLoading(false);
       } else {
-        await onLogin();   // loadDB() + set authed in app.jsx
+        await onLogin(data?.user?.id);   // loadDB() + set authed in app.jsx
       }
     } catch (e) {
       setErr('Connection error. Check your internet and try again.');
@@ -124,7 +117,7 @@ function LoginScreen({ onLogin }) {
               <ChooserOption icon="shield" title="Admin Login" subtitle="Manage IPOs, allotments and the pool"
                 onClick={() => setMode('admin')} />
               <ChooserOption icon="pan" title="Member Login" subtitle="Check your own PAN's profits"
-                onClick={() => { window.location.hash = '#/me'; window.location.reload(); }} style={{ marginTop: 12 }} />
+                onClick={() => onMemberLogin ? onMemberLogin() : (window.location.hash = '#/me', window.location.reload())} style={{ marginTop: 12 }} />
             </>
           ) : (
             <>

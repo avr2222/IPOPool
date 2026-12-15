@@ -60,18 +60,10 @@ function Icon({ name, size = 20, stroke = 2, color = 'currentColor', style }) {
 
 // ---------- Card ----------
 function Card({ children, pad = 18, className = '', style = {}, hover = false, onClick }) {
-  const [h, setH] = useState(false);
   return (
-    <div onClick={onClick} onMouseEnter={() => setH(true)} onMouseLeave={() => setH(false)}
-      className={className}
-      style={{
-        background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 'var(--r-md)',
-        padding: pad, boxShadow: hover && h ? 'var(--sh-md)' : 'var(--sh-sm)',
-        transition: 'box-shadow .2s, transform .2s, border-color .2s',
-        transform: hover && h ? 'translateY(-2px)' : 'none',
-        borderColor: hover && h ? 'var(--border-strong)' : 'var(--border)',
-        cursor: onClick ? 'pointer' : 'default', ...style,
-      }}>
+    <div onClick={onClick}
+      className={`ui-card${hover ? ' ui-card-hover' : ''}${className ? ' ' + className : ''}`}
+      style={{ padding: pad, cursor: onClick ? 'pointer' : 'default', ...style }}>
       {children}
     </div>
   );
@@ -104,25 +96,17 @@ function Badge({ children, tone = 'neutral', size = 'sm', icon, style = {} }) {
 
 // ---------- Button ----------
 function Button({ children, variant = 'primary', size = 'md', icon, iconRight, onClick, full, style = {}, disabled }) {
-  const [h, setH] = useState(false);
-  const base = {
-    display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 8, fontWeight: 700,
-    borderRadius: 'var(--r-sm)', border: '1px solid transparent', transition: 'all .15s', whiteSpace: 'nowrap',
-    fontSize: size === 'sm' ? 12.5 : size === 'lg' ? 16 : 14, padding: size === 'sm' ? '7px 13px' : size === 'lg' ? '13px 22px' : '10px 17px',
+  const sizeSt = {
+    fontSize: size === 'sm' ? 12.5 : size === 'lg' ? 16 : 14,
+    padding: size === 'sm' ? '7px 13px' : size === 'lg' ? '13px 22px' : '10px 17px',
     minHeight: size === 'sm' ? 34 : size === 'lg' ? 50 : 42,
-    width: full ? '100%' : 'auto', opacity: disabled ? 0.5 : 1, pointerEvents: disabled ? 'none' : 'auto',
-  };
-  const variants = {
-    primary: { background: h ? 'var(--brand-600)' : 'var(--brand)', color: '#fff', boxShadow: h ? 'var(--sh-md)' : 'var(--sh-sm)' },
-    dark: { background: h ? '#000' : 'var(--ink)', color: 'var(--surface)' },
-    ghost: { background: h ? 'var(--bg)' : 'transparent', color: 'var(--ink)', borderColor: 'var(--border-strong)' },
-    soft: { background: h ? 'var(--brand-tint-2)' : 'var(--brand-tint)', color: 'var(--brand)' },
-    danger: { background: h ? 'var(--loss)' : 'var(--loss-soft)', color: h ? '#fff' : 'var(--loss)' },
-    plain: { background: 'transparent', color: 'var(--ink-2)' },
+    width: full ? '100%' : 'auto',
+    opacity: disabled ? 0.5 : 1,
+    pointerEvents: disabled ? 'none' : 'auto',
   };
   return (
-    <button onMouseEnter={() => setH(true)} onMouseLeave={() => setH(false)} onClick={onClick} disabled={disabled}
-      style={{ ...base, ...variants[variant], ...style }}>
+    <button className={`ui-btn ui-btn-${variant}`} onClick={onClick} disabled={disabled}
+      style={{ ...sizeSt, ...style }}>
       {icon && <Icon name={icon} size={size === 'sm' ? 15 : 17} stroke={2.3} />}
       {children}
       {iconRight && <Icon name={iconRight} size={size === 'sm' ? 15 : 17} stroke={2.3} />}
@@ -131,16 +115,13 @@ function Button({ children, variant = 'primary', size = 'md', icon, iconRight, o
 }
 
 function IconButton({ name, onClick, active, size = 38, tip, spin, disabled }) {
-  const [h, setH] = useState(false);
   return (
-    <button className="iconbtn" onMouseEnter={() => setH(true)} onMouseLeave={() => setH(false)}
+    <button className={`iconbtn ui-iconbtn${active ? ' is-active' : ''}`}
       onClick={disabled ? undefined : onClick} title={tip} disabled={disabled}
       style={{
-        width: size, height: size, display: 'grid', placeItems: 'center', borderRadius: 'var(--r-xs)',
-        border: '1px solid', borderColor: active ? 'var(--brand)' : h ? 'var(--border-strong)' : 'var(--border)',
-        background: active ? 'var(--brand-tint)' : h ? 'var(--surface-2)' : 'var(--surface)',
-        color: active ? 'var(--brand)' : 'var(--ink-2)', transition: 'all .15s', position: 'relative',
-        opacity: disabled && !spin ? 0.5 : 1, cursor: disabled ? 'default' : 'pointer',
+        width: size, height: size,
+        opacity: disabled && !spin ? 0.5 : 1,
+        cursor: disabled ? 'default' : 'pointer',
       }}>
       <span style={spin ? { display: 'grid', animation: 'spin .8s linear infinite' } : { display: 'grid' }}>
         <Icon name={name} size={19} />

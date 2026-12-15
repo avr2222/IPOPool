@@ -117,7 +117,6 @@ body {
   background: var(--bg);
   color: var(--ink);
   -webkit-font-smoothing: antialiased;
-  text-rendering: optimizeLegibility;
   font-feature-settings: "ss01", "cv01";
   transition: background .18s, color .18s, border-color .18s;
 }
@@ -142,6 +141,56 @@ button, input, select { transition: transform .12s ease, box-shadow .15s ease; }
 ::selection { background: var(--brand-tint-2); color: var(--ink); }
 :root[data-theme="dark"] ::selection { background: var(--brand-700); color: #fff; }
 img, svg { user-select: none; }
+
+/* Hover states handled in CSS to avoid per-component React state re-renders */
+.ui-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  box-shadow: var(--sh-sm);
+  transition: box-shadow .2s, transform .2s, border-color .2s;
+}
+.ui-card-hover:hover {
+  box-shadow: var(--sh-md);
+  transform: translateY(-2px);
+  border-color: var(--border-strong);
+}
+.ui-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px; font-weight: 700;
+  border-radius: var(--r-sm); border: 1px solid transparent; transition: all .15s; white-space: nowrap;
+}
+.ui-btn-primary { background: var(--brand); color: #fff; box-shadow: var(--sh-sm); }
+.ui-btn-primary:hover { background: var(--brand-600); box-shadow: var(--sh-md); }
+.ui-btn-dark { background: var(--ink); color: var(--surface); }
+.ui-btn-dark:hover { background: #000; }
+.ui-btn-ghost { background: transparent; color: var(--ink); border-color: var(--border-strong); }
+.ui-btn-ghost:hover { background: var(--bg); }
+.ui-btn-soft { background: var(--brand-tint); color: var(--brand); }
+.ui-btn-soft:hover { background: var(--brand-tint-2); }
+.ui-btn-danger { background: var(--loss-soft); color: var(--loss); }
+.ui-btn-danger:hover { background: var(--loss); color: #fff; }
+.ui-btn-plain { background: transparent; color: var(--ink-2); }
+.ui-iconbtn {
+  display: grid; place-items: center; border-radius: var(--r-xs);
+  border: 1px solid var(--border); background: var(--surface); color: var(--ink-2);
+  transition: all .15s; position: relative;
+}
+.ui-iconbtn:hover:not(:disabled) { border-color: var(--border-strong); background: var(--surface-2); }
+.ui-iconbtn.is-active { border-color: var(--brand); background: var(--brand-tint); color: var(--brand); }
+.ui-nav-item {
+  display: flex; align-items: center; gap: 11px; width: 100%; padding: 9px 12px;
+  border-radius: var(--r-md); border: none; background: transparent; color: var(--ink-2);
+  font-weight: 600; font-size: 14px; transition: all .14s; text-align: left;
+}
+.ui-nav-item:hover { background: var(--surface-2); }
+.ui-nav-item.is-active { background: var(--brand-tint); color: var(--brand); font-weight: 700; }
+.ui-chooser {
+  display: flex; align-items: center; gap: 14px; width: 100%; text-align: left;
+  border: 1.5px solid var(--border-strong); border-radius: var(--r-md);
+  padding: 16px; background: var(--surface); cursor: pointer; transition: all .15s;
+}
+.ui-chooser:hover { border-color: var(--brand); background: var(--brand-tint); }
+.ui-row-hover:hover { background: var(--surface-2); }
 
 @keyframes fadeUp { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }

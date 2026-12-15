@@ -110,11 +110,15 @@ function ProfitByIpoCard({ D, navigate, f }) {
   const [sort, onSort] = useSortState('net', 'desc');
   const [expanded, setExpanded] = useState(false);
   const IPO_LIMIT = 8;
-  const allRows = sortRows(D.profitByIpo || [], sort, cols);
+  const allRows = useMemo(() => sortRows(D.profitByIpo || [], sort, cols), [D.profitByIpo, sort]);
   const rows = limitRows(allRows, IPO_LIMIT, expanded);
-  const tot = (D.profitByIpo || []).reduce((s, p) => ({
+  const settledIpoIds = useMemo(
+    () => new Set((D.pools || []).filter(pl => pl.status === 'Settled').map(pl => pl.ipo)),
+    [D.pools]
+  );
+  const tot = useMemo(() => (D.profitByIpo || []).reduce((s, p) => ({
     gross: s.gross + p.gross, net: s.net + p.net, applied: s.applied + p.applied, allotted: s.allotted + p.allotted,
-  }), { gross: 0, net: 0, applied: 0, allotted: 0 });
+  }), { gross: 0, net: 0, applied: 0, allotted: 0 }), [D.profitByIpo]);
 
   return (
     <Card pad={0}>
@@ -131,12 +135,11 @@ function ProfitByIpoCard({ D, navigate, f }) {
           </thead>
           <tbody>
             {rows.map(p => (
-              <tr key={p.id} onClick={() => navigate('ipo', { id: p.id })} style={{ borderTop: '1px solid var(--border)', cursor: 'pointer' }}
-                onMouseEnter={e => e.currentTarget.style.background = 'var(--surface-2)'} onMouseLeave={e => e.currentTarget.style.background = 'transparent'}>
+              <tr key={p.id} className="ui-row-hover" onClick={() => navigate('ipo', { id: p.id })} style={{ borderTop: '1px solid var(--border)', cursor: 'pointer' }}>
                 <td style={{ padding: '12px 18px', fontWeight: 700, fontSize: 13.5 }}>
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
                     {p.short}
-                    {D.pools.some(pl => pl.ipo === p.id && pl.status === 'Settled') && <Badge tone="profit">Settled</Badge>}
+                    {settledIpoIds.has(p.id) && <Badge tone="profit">Settled</Badge>}
                   </span>
                 </td>
                 <td style={{ padding: '12px 18px' }}><Badge tone={p.type === 'SME' ? 'sme' : 'mainboard'}>{p.type}</Badge></td>
@@ -373,8 +376,7 @@ function Dashboard({ navigate, tweaks }) {
           </thead>
           <tbody>
             {recentActivity.map(({ ipo, applied, allotted, net }) => (
-              <tr key={ipo.id} onClick={() => navigate('ipo', { id: ipo.id })} style={{ borderTop: '1px solid var(--border)', cursor: 'pointer' }}
-                onMouseEnter={e => e.currentTarget.style.background = 'var(--surface-2)'} onMouseLeave={e => e.currentTarget.style.background = 'transparent'}>
+              <tr key={ipo.id} className="ui-row-hover" onClick={() => navigate('ipo', { id: ipo.id })} style={{ borderTop: '1px solid var(--border)', cursor: 'pointer' }}>
                 <td style={{ padding: '13px 18px' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 11 }}>
                     <IpoLogo ipo={ipo} size={36} />
@@ -467,7 +469,7 @@ function Dashboard({ navigate, tweaks }) {
               <XirrTag xirr={memberRanks[0].xirr} />
             </div>
           </div>
-          {limitRows(memberRanks, BOARD_LIMIT, showAllMembers).map((m) => { const i = memberRanks.indexOf(m); return (
+          {limitRows(memberRanks, BOARD_LIMIT, showAllMembers).map((m, idx) => { const i = idx < BOARD_LIMIT ? idx : memberRanks.indexOf(m); return (
             <div key={m.id} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '11px 18px', borderTop: i === 0 ? 'none' : '1px solid var(--border)', background: m.you ? 'var(--brand-tint)' : 'transparent' }}>
               <span className="num" style={{ width: 18, textAlign: 'right', fontSize: 13, fontWeight: 700, color: 'var(--ink-3)' }}>{i + 1}</span>
               <Avatar name={m.name} hue={m.avatarHue} size={30} you={m.you} />
@@ -524,7 +526,7 @@ function Dashboard({ navigate, tweaks }) {
               <XirrTag xirr={panRanks[0].xirr} />
             </div>
           </div>
-          {limitRows(panRanks, BOARD_LIMIT, showAllPans).map((p) => { const i = panRanks.indexOf(p); return (
+          {limitRows(panRanks, BOARD_LIMIT, showAllPans).map((p, idx) => { const i = idx < BOARD_LIMIT ? idx : panRanks.indexOf(p); return (
             <div key={p.id} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '11px 18px', borderTop: i === 0 ? 'none' : '1px solid var(--border)', background: p.you ? 'var(--brand-tint)' : 'transparent' }}>
               <span className="num" style={{ width: 18, textAlign: 'right', fontSize: 13, fontWeight: 700, color: 'var(--ink-3)' }}>{i + 1}</span>
               <Avatar name={p.holder} hue={p.avatarHue} size={30} you={p.you} />

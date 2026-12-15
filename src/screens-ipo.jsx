@@ -19,7 +19,7 @@ function IpoDetails({ id, navigate }) {
   const f = (n, o) => D.fmtINR(n, o);
   const allotsBase = D.allotsOfIpo(id);
   const applicantCols = [
-    { key: 'holder',   label: 'PAN holder',   align: 'left',  get: a => { const p = D.pans.find(x => x.id === a.pan); return p ? p.holder : ''; } },
+    { key: 'holder',   label: 'PAN holder',   align: 'left',  get: a => { const p = D.pan(a.pan); return p ? p.holder : ''; } },
     { key: 'category', label: 'Category',     align: 'left',  get: a => a.category || '' },
     { key: 'status',   label: 'Status',       align: 'right', get: a => a.status || '' },
     { key: 'shares',   label: 'Shares',       align: 'right', get: a => a.shares || 0, defDir: 'desc' },
@@ -155,7 +155,7 @@ function IpoDetails({ id, navigate }) {
             </thead>
             <tbody>
               {allots.map((a, i) => {
-                const pan     = D.pans.find(p => p.id === a.pan);
+                const pan     = D.pan(a.pan);
                 const mem     = pan ? D.member(pan.member) : null;
                 const catMeta = (window.CAT_META || {})[a.category] || { label: a.category || '—', tone: 'neutral' };
                 return (

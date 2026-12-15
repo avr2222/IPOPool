@@ -3,6 +3,35 @@
    ============================================================ */
 const { useEffect: useEffectA } = React;
 
+// Shared on-demand script loader (used for route chunks, QR generator, tweaks).
+const _chunkPromises = {};
+function loadScriptOnce(src) {
+  if (_chunkPromises[src]) return _chunkPromises[src];
+  _chunkPromises[src] = new Promise((resolve, reject) => {
+    const existing = document.querySelector('script[data-chunk="' + src + '"]');
+    if (existing && existing.dataset.loaded === '1') { resolve(); return; }
+    const s = document.createElement('script');
+    s.src = src;
+    s.dataset.chunk = src;
+    s.onload = () => { s.dataset.loaded = '1'; resolve(); };
+    s.onerror = () => { delete _chunkPromises[src]; reject(new Error('Failed to load ' + src)); };
+    document.head.appendChild(s);
+  });
+  return _chunkPromises[src];
+}
+window.loadScriptOnce = loadScriptOnce;
+
+function useTweaksLocal(defaults) {
+  const [values, setValues] = useState(defaults);
+  const setTweak = useCallback((keyOrEdits, val) => {
+    const edits = typeof keyOrEdits === 'object' && keyOrEdits !== null ? keyOrEdits : { [keyOrEdits]: val };
+    setValues(prev => ({ ...prev, ...edits }));
+    window.parent.postMessage({ type: '__edit_mode_set_keys', edits }, '*');
+    window.dispatchEvent(new CustomEvent('tweakchange', { detail: edits }));
+  }, []);
+  return [values, setTweak];
+}
+
 // Parse the shared member apply deep link. Supports #/apply/<ipoId> and ?apply=<ipoId>.
 function parseApplyLink() {
   try {
@@ -56,13 +85,8 @@ const TITLES = {
 };
 
 function NavItem({ icon, label, active, onClick }) {
-  const [h, setH] = useState(false);
   return (
-    <button onClick={onClick} onMouseEnter={() => setH(true)} onMouseLeave={() => setH(false)} style={{
-      display: 'flex', alignItems: 'center', gap: 11, width: '100%', padding: '9px 12px', borderRadius: 'var(--r-md)',
-      border: 'none', background: active ? 'var(--brand-tint)' : h ? 'var(--surface-2)' : 'transparent',
-      color: active ? 'var(--brand)' : 'var(--ink-2)', fontWeight: active ? 700 : 600, fontSize: 14, transition: 'all .14s', textAlign: 'left',
-    }}>
+    <button onClick={onClick} className={`ui-nav-item${active ? ' is-active' : ''}`}>
       <Icon name={icon} size={19} stroke={active ? 2.3 : 2} />
       {label}
     </button>
@@ -230,32 +254,72 @@ function ErrorScreen({ message, onRetry, onLogout, retrying }) {
 }
 
 function App() {
-  const [t, setTweak] = useTweaks(TWEAK_DEFAULTS);
+  const [t, setTweak] = useTweaksLocal(TWEAK_DEFAULTS);
+  const [tweaksReady, setTweaksReady] = useState(() => !!window.TweaksPanel);
   const [authed,   setAuthed]  = useState(false);
   const [dbError,  setDbError] = useState(null);
   const [retrying, setRetrying] = useState(false);
-  const [dbReady,  setDbReady] = useState(false);   // true once loadDB() has resolved
+  const [dbReady,  setDbReady] = useState(false);   // true once DB cache or loadDB() has resolved
   const [booting,  setBooting] = useState(true);    // true on first mount while checking session
   const [route, setRoute] = useState('dashboard');
   const [params, setParams] = useState({});
-  const [dataVersion, setDataVersion] = useState(0);  // bumps when data changes externally
+  const [dataVersion, setDataVersion] = useState(0);  // bumps when data changes externally or via SWR
   const [memberApplyIpo] = useState(parseApplyLink);  // non-null when opened via the shared apply link
-  const [memberHome]     = useState(isMemberHome);    // true at #/me — member profits, no IPO
+  const [memberHome, setMemberHome] = useState(isMemberHome);    // true at #/me — member profits, no IPO
+  const [memberReady, setMemberReady] = useState(() => !!window.MemberPortal);
+  const [adminReady,  setAdminReady]  = useState(() => !!window.Dashboard);
+  const uidRef = useRef(null);
 
-  // Check for existing session on mount
+  // Lazy-load tweaks panel only if the host activates edit mode.
   useEffectA(() => {
-    // Anonymous member portal (apply link or #/me) — no admin session needed.
-    if (memberApplyIpo || memberHome) { setBooting(false); return; }
+    const onMsg = (e) => {
+      if (e?.data?.type === '__activate_edit_mode' && !window.TweaksPanel) {
+        loadScriptOnce('build/tweaks-panel.js')
+          .then(() => {
+            setTweaksReady(true);
+            setTimeout(() => window.postMessage({ type: '__activate_edit_mode' }, '*'), 0);
+          })
+          .catch(() => {});
+      }
+    };
+    window.addEventListener('message', onMsg);
+    window.parent.postMessage({ type: '__edit_mode_available' }, '*');
+    return () => window.removeEventListener('message', onMsg);
+  }, []);
+
+  // Load the route-appropriate bundle and check existing session on mount.
+  useEffectA(() => {
+    if (memberApplyIpo || memberHome) {
+      loadScriptOnce('build/member.js')
+        .then(() => { setMemberReady(true); setBooting(false); })
+        .catch(e => { console.error(e); setDbError(e.message || 'Failed to load portal.'); setBooting(false); });
+      return;
+    }
+
+    // Fetch admin screens chunk in parallel with auth session + DB load.
+    loadScriptOnce('build/admin.js')
+      .then(() => setAdminReady(true))
+      .catch(e => { console.error(e); setDbError(e.message || 'Failed to load app.'); });
+
     window.sb.auth.getSession().then(async ({ data: { session } }) => {
       if (session) {
-        setAuthed(true);   // session is valid; a load failure is not a sign-out
-        try { await window.loadDB(); setDbReady(true); }
+        const uid = session.user ? session.user.id : null;
+        uidRef.current = uid;
+        setAuthed(true);
+        // Stale-while-revalidate: render cached pool data immediately on refresh
+        // while fetching fresh data in the background.
+        const hydrated = window.hydrateDBFromCache && window.hydrateDBFromCache(uid);
+        if (hydrated) {
+          setDbReady(true);
+          setBooting(false);
+          window.loadDB({ uid }).then(() => setDataVersion(v => v + 1)).catch(e => console.warn('[IPOPool] background refresh failed', e));
+          return;
+        }
+        try { await window.loadDB({ uid }); setDbReady(true); }
         catch(e) { console.error(e); setDbError(e.message || 'Failed to load data.'); }
       }
       setBooting(false);
     }).catch(e => {
-      // Without this the app sits on "Loading your pool…" forever when the
-      // session check fails (offline, or Supabase unreachable).
       console.error(e);
       setDbError(e.message || 'Could not reach the server.');
       setBooting(false);
@@ -263,25 +327,25 @@ function App() {
 
     // Keep auth state in sync (e.g. token expiry, sign-out in another tab)
     const { data: { subscription } } = window.sb.auth.onAuthStateChange((event) => {
-      if (event === 'SIGNED_OUT') { setAuthed(false); setDbReady(false); setRoute('dashboard'); }
+      if (event === 'SIGNED_OUT') {
+        uidRef.current = null;
+        if (window.clearDBCache) window.clearDBCache();
+        setAuthed(false); setDbReady(false); setRoute('dashboard');
+      }
     });
     return () => subscription.unsubscribe();
   }, []);
 
   // Live sync: when another device changes any table, debounce-reload the DB
-  // and remount the current screen so everyone sees the same data.
+  // and trigger an in-place re-render (without remounting the active screen).
   useEffectA(() => {
     if (!authed || !dbReady) return;
     let timer = null;
     const reload = () => {
       clearTimeout(timer);
       timer = setTimeout(async () => {
-        // Our own mutations already call loadDB() and this device already
-        // re-renders with fresh data (no remount needed) -- skip the extra
-        // full-screen remount that would otherwise fire for every row a save
-        // just touched. Only truly-external changes reach this point.
         if (Date.now() - (window.__lastLocalWriteAt || 0) < 3000) return;
-        try { await window.loadDB(); setDataVersion(v => v + 1); }
+        try { await window.loadDB({ uid: uidRef.current }); setDataVersion(v => v + 1); }
         catch (e) { console.error('[IPOPool] realtime reload failed', e); }
       }, 500);
     };
@@ -294,6 +358,8 @@ function App() {
 
   const navigate = (r, p = {}) => {
     if (r === 'logout') {
+      uidRef.current = null;
+      if (window.clearDBCache) window.clearDBCache();
       window.sb.auth.signOut();
       setAuthed(false); setDbReady(false);
       return;
@@ -334,32 +400,49 @@ function App() {
     document.title = (authed && label) ? `${label} · IPO Pool` : 'IPO Pool';
   }, [route, params.id, authed]);
 
-  const login = async () => {
-    await window.loadDB();
+  const login = async (uid) => {
+    if (uid !== undefined) uidRef.current = uid;
+    await Promise.all([
+      window.loadDB(uid !== undefined ? { uid } : undefined),
+      loadScriptOnce('build/admin.js').then(() => setAdminReady(true)),
+    ]);
     setDbReady(true); setAuthed(true); setDbError(null); setRoute('dashboard');
+  };
+
+  const openMemberPortal = () => {
+    window.location.hash = '#/me';
+    setMemberHome(true);
+    loadScriptOnce('build/member.js')
+      .then(() => setMemberReady(true))
+      .catch(e => { console.error(e); setDbError(e.message || 'Failed to load portal.'); });
   };
 
   const retryLoad = async () => {
     setRetrying(true);
-    try { await window.loadDB(); setDbReady(true); setDbError(null); }
-    catch(e) { console.error(e); setDbError(e.message || 'Failed to load data.'); }
+    try {
+      await Promise.all([
+        window.loadDB({ uid: uidRef.current }),
+        loadScriptOnce('build/admin.js').then(() => setAdminReady(true)),
+      ]);
+      setDbReady(true); setDbError(null);
+    } catch(e) { console.error(e); setDbError(e.message || 'Failed to load data.'); }
     setRetrying(false);
   };
 
   const screen = () => {
     switch (route) {
-      case 'dashboard': return <Dashboard navigate={navigate} tweaks={t} />;
+      case 'dashboard': return <Dashboard navigate={navigate} tweaks={t} dataVersion={dataVersion} />;
       case 'ipo': return <IpoDetails id={params.id} navigate={navigate} />;
       case 'pooling': return <ProfitPooling navigate={navigate} tweaks={t} id={params.id} />;
       case 'settlement': return <SettlementLedger navigate={navigate} id={params.id} />;
       case 'pan': return <PanManagement />;
       case 'admin': return <AdminPanel />;
       case 'settings': return <SettingsScreen />;
-      default: return <Dashboard navigate={navigate} tweaks={t} />;
+      default: return <Dashboard navigate={navigate} tweaks={t} dataVersion={dataVersion} />;
     }
   };
 
-  const Panel = (
+  const Panel = (tweaksReady && window.TweaksPanel) ? (
     <TweaksPanel>
       <TweakSection label="Theme" />
       <TweakColor label="Accent" value={t.accent === 'Emerald' ? '#0B8A4B' : t.accent === 'Indigo' ? '#4F46E5' : t.accent === 'Royal' ? '#1E63E9' : '#0E7C86'}
@@ -371,17 +454,17 @@ function App() {
       <TweakSection label="Preview" />
       <TweakRadio label="Device" value={t.preview} options={['Web', 'Mobile']} onChange={(v) => setTweak('preview', v)} />
     </TweaksPanel>
-  );
+  ) : null;
 
-  // Shared member apply link (#/apply/<ipoId>): render the anonymous member
-  // portal instead of the admin app. It talks only to MemberAPI RPCs, so no
-  // Supabase session / loadDB is needed — short-circuit before the admin gate.
-  if (memberApplyIpo) return <MemberPortal ipoId={memberApplyIpo} />;
-  if (memberHome)     return <MemberPortal ipoId={null} />;
+  // Shared member apply link (#/apply/<ipoId>) or #/me: render the anonymous
+  // member portal once the member bundle has loaded.
+  if (memberApplyIpo) return (memberReady && window.MemberPortal) ? <MemberPortal ipoId={memberApplyIpo} /> : <LoadingScreen />;
+  if (memberHome)     return (memberReady && window.MemberPortal) ? <MemberPortal ipoId={null} /> : <LoadingScreen />;
 
   if (booting)           return <LoadingScreen />;
   if (authed && dbError) return <ErrorScreen message={dbError} retrying={retrying} onRetry={retryLoad} onLogout={() => { setDbError(null); navigate('logout'); }} />;
-  if (!authed || !dbReady) return (<><LoginScreen onLogin={login} />{Panel}</>);
+  if (!authed || !dbReady) return (<><LoginScreen onLogin={login} onMemberLogin={openMemberPortal} />{Panel}</>);
+  if (!adminReady)       return <LoadingScreen />;
 
   const shell = (
     <div className={'shell' + (t.preview === 'Mobile' ? ' force-mobile' : '')}>
@@ -390,7 +473,7 @@ function App() {
         <Topbar route={route} navigate={navigate} dark={t.dark} setDark={(v) => setTweak('dark', v)} />
         <MobileTopbar route={route} dark={t.dark} setDark={(v) => setTweak('dark', v)} />
         <div className="content" style={{ flex: 1, overflowY: 'auto', padding: 24 }}>
-          <div className="screen-enter" style={{ maxWidth: 1240, margin: '0 auto' }} key={route + (params.id || '') + '#' + dataVersion}>
+          <div className="screen-enter" style={{ maxWidth: 1240, margin: '0 auto' }} key={route + (params.id || '')}>
             {screen()}
           </div>
         </div>

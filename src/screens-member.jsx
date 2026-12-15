@@ -43,9 +43,9 @@ function memberCatMinLots(cat, lotValue, isSME) {
 // owed, because the bare URL shows an admin login they can never get past.
 function MemberPortal({ ipoId }) {
   const applyMode = !!ipoId;
-  const [ipo,     setIpo]     = useState(null);
-  const [ipoErr,  setIpoErr]  = useState('');
-  const [tab,     setTab]     = useState(applyMode ? 'apply' : 'summary');
+  const [ipo,        setIpo]        = useState(null);
+  const [ipoErr,     setIpoErr]     = useState('');
+  const [tab,        setTab]        = useState(applyMode ? 'apply' : 'summary');
   // A PIN login (migration 028) yields a session token, remembered in
   // localStorage so the installed app opens straight to the member's profits.
   // The pre-028 PAN-only session carries the PAN itself as its credential, so
@@ -58,7 +58,11 @@ function MemberPortal({ ipoId }) {
   });
   const [expired, setExpired] = useState(false);
 
-  // Load the linked IPO once (works pre-login). Nothing to load at #/me.
+  // Prefetch the linked IPO (and, when already logged in, the member's
+  // applications + pool applicants list) in parallel on mount instead of
+  // waiting for getApplyIpo to resolve first.
+  const [appsPromise, setAppsPromise] = useState(null);
+  const [gridPromise, setGridPromise] = useState(null);
   useEffect(() => {
     if (!applyMode) return;
     let alive = true;
@@ -67,6 +71,12 @@ function MemberPortal({ ipoId }) {
       .catch(() => alive && setIpoErr('Could not load this IPO. Check your connection.'));
     return () => { alive = false; };
   }, [ipoId]);
+
+  useEffect(() => {
+    if (!applyMode || !session || !ipoId) { setAppsPromise(null); setGridPromise(null); return; }
+    setAppsPromise(window.MemberAPI.myIpoApplications(session, ipoId));
+    setGridPromise(window.MemberAPI.ipoApplicants(session, ipoId));
+  }, [applyMode, ipoId, session && session.key]);
 
   const forget = () => {
     try { localStorage.removeItem(MEMBER_SESSION_KEY); } catch (e) {}
@@ -126,7 +136,9 @@ function MemberPortal({ ipoId }) {
                   </div>
                 )}
                 {applyMode && tab === 'apply'
-                  ? <MemberApply ipo={ipo} session={session} />
+                  ? (ipo
+                      ? <MemberApply ipo={ipo} ipoId={ipoId} session={session} appsPromise={appsPromise} gridPromise={gridPromise} />
+                      : <Card pad={28} style={{ textAlign: 'center', color: 'var(--ink-3)', fontSize: 13.5 }}>Loading…</Card>)
                   : <MemberSummary session={session} />}
               </>
             )}
@@ -488,7 +500,7 @@ function MemberLogin({ ipo, onLogin, expired, applyMode }) {
   );
 }
 
-function MemberApply({ ipo, session }) {
+function MemberApply({ ipo, ipoId, session, appsPromise, gridPromise }) {
   const isSME = ipo && ipo.type === 'SME';
   const pans  = session.pans || [];
   const f = (n, o) => (window.fmtINR ? window.fmtINR(n, o) : '₹' + (n || 0));
@@ -518,10 +530,11 @@ function MemberApply({ ipo, session }) {
   // Load the member's existing applications for this IPO, so re-opening the link
   // edits the current application instead of starting blank.
   useEffect(() => {
-    if (!ipo || !ipo.id) { setLoading(false); return; }
+    const targetIpoId = (ipo && ipo.id) || ipoId;
+    if (!targetIpoId) { setLoading(false); return; }
     let alive = true;
-    window.MemberAPI.myIpoApplications(session, ipo.id)
-      .then(existing => {
+    const req = appsPromise || window.MemberAPI.myIpoApplications(session, targetIpoId);
+    req.then(existing => {
         if (!alive) return;
         const applied = {};
         setRows(prev => {
@@ -540,7 +553,7 @@ function MemberApply({ ipo, session }) {
       })
       .catch(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
-  }, [ipo && ipo.id, session.key]);
+  }, [ipo && ipo.id, ipoId, session.key, appsPromise]);
 
   const setRow = (id, patch) => setRows(prev => ({ ...prev, [id]: { ...prev[id], ...patch } }));
   const selected    = pans.filter(p => rows[p.id] && rows[p.id].on);
@@ -740,7 +753,7 @@ function MemberApply({ ipo, session }) {
       </div>
     </Card>
 
-    {ipo && ipo.id && <IpoApplicantsGrid ipo={ipo} session={session} />}
+    {(ipoId || (ipo && ipo.id)) && <IpoApplicantsGrid ipoId={(ipo && ipo.id) || ipoId} session={session} gridPromise={gridPromise} />}
     </>
   );
 }
@@ -749,7 +762,7 @@ function MemberApply({ ipo, session }) {
 // this one IPO, not just the logged-in member's own (that's the point: a
 // shared pool where everyone can see who applied under which category). Sits
 // below the editable apply form rather than replacing it.
-function IpoApplicantsGrid({ ipo, session }) {
+function IpoApplicantsGrid({ ipoId, session, gridPromise }) {
   const [rows,    setRows]    = useState(null);
   const [loading, setLoading] = useState(true);
   const [err,     setErr]     = useState('');
@@ -758,11 +771,11 @@ function IpoApplicantsGrid({ ipo, session }) {
   useEffect(() => {
     let alive = true;
     setLoading(true); setErr('');
-    window.MemberAPI.ipoApplicants(session, ipo.id)
-      .then(d => { if (alive) { setRows(d || []); setLoading(false); } })
+    const req = gridPromise || window.MemberAPI.ipoApplicants(session, ipoId);
+    req.then(d => { if (alive) { setRows(d || []); setLoading(false); } })
       .catch(() => { if (alive) { setErr('Could not load applicants. Please try again.'); setLoading(false); } });
     return () => { alive = false; };
-  }, [ipo.id, session.key]);
+  }, [ipoId, session.key, gridPromise]);
 
   const cols = [
     { key: 'holder',   label: 'Applicant', align: 'left', get: r => r.holder || '' },

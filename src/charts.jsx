@@ -130,14 +130,4 @@ function Sparkline({ data, w = 96, h = 30, color = 'var(--brand)', up = true }) 
   );
 }
 
-// ---- Horizontal progress / subscription meter ----
-function Meter({ value, max = 1, color = 'var(--brand)', track = 'var(--border)', h = 8 }) {
-  const pct = Math.min(100, (value / max) * 100);
-  return (
-    <div style={{ background: track, borderRadius: 999, height: h, overflow: 'hidden', width: '100%' }}>
-      <div style={{ width: pct + '%', height: '100%', background: color, borderRadius: 999, transition: 'width .8s cubic-bezier(.2,.7,.3,1)' }} />
-    </div>
-  );
-}
-
-Object.assign(window, { AreaChart, BarChart, Donut, Sparkline, Meter });
+Object.assign(window, { AreaChart, BarChart, Donut, Sparkline });

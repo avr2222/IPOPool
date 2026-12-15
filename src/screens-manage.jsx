@@ -599,12 +599,17 @@ function AdminPanel() {
     if (refreshing) return;
     setRefreshing(true); setRefreshingId(ipoId || 'all');
     try {
-      await window.loadDB();
+      if (ipoId && window.refreshIpo) await window.refreshIpo(ipoId);
+      else await window.loadDB();
       setIpos([...window.DB.ipos]);
       setMembers([...window.DB.members]);
     } catch (e) { showError(friendlyDbError(e)); }
     setRefreshing(false); setRefreshingId(null);
   };
+  useEffect(() => {
+    setIpos(D.ipos);
+    setMembers(D.members);
+  }, [D.ipos, D.members]);
   const [addIpoStep, setAddIpoStep] = useState(null); // null | 'details' | 'applicants'
   const [newIpoId,  setNewIpoId]  = useState(null);
   const [ipoForm, setIpoForm]   = useState({ name: '', shortName: '', type: 'SME', price: '', lotSize: '', retailLots: '', shniLots: '', openDate: '', closeDate: '', allotDate: '', listDate: '' });

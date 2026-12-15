@@ -1,29 +1,24 @@
 // IPO Pool — Service Worker.
-// Strategy: network-first for app files and CDN libs (so deploys reach users
-// without bumping this version), cache fallback for offline, and network-only
-// for Supabase API calls (so reads are never served stale after writes).
-const CACHE = 'ipo-pool-v69';
+// Strategy:
+//   - Immutable versioned CDN libs (React, Supabase client, fonts): cache-first
+//     so repeat loads & refreshes never block on third-party CDNs.
+//   - HTML navigations: network-first (picks up new deploys immediately) with
+//     cache fallback when offline.
+//   - Same-origin static assets (JS, CSS, icons, manifests): stale-while-
+//     revalidate so refreshes serve instantly from cache while refreshing in
+//     the background; bumping CACHE on deploy pre-caches the new bundles.
+//   - Supabase API & other cross-origin APIs: network-only (never cached).
+const CACHE = 'ipo-pool-v70';
 
 const APP_ASSETS = [
   './',
   './index.html',
   './src/tokens.css',
   './src/supabase-client.js',
-  './src/qrcode.js',
   './src/db.js',
-  // Precompiled app (from src/*.jsx via build.js) — no in-browser Babel.
-  './build/tweaks-panel.js',
-  './build/charts.js',
-  './build/components.js',
-  './build/screens-auth.js',
-  './build/screens-member.js',
-  './build/screens-dashboard.js',
-  './build/screens-ipo.js',
-  './build/screens-pool.js',
-  './build/screens-settle.js',
-  './build/screens-manage.js',
-  './build/screens-settings.js',
-  './build/app.js',
+  './build/core.js',
+  './build/member.js',
+  './build/admin.js',
   './icon.svg',
   './manifest.json',
   './manifest-member.json',
@@ -35,10 +30,6 @@ const APP_ASSETS = [
 
 self.addEventListener('install', e => {
   e.waitUntil(
-    // Cache assets individually: cache.addAll is atomic, so a single missing or
-    // renamed file (e.g. a script added in a deploy that hasn't fully propagated)
-    // would abort the whole install and leave the old, possibly broken, worker in
-    // control. allSettled installs whatever it can and always moves forward.
     caches.open(CACHE)
       .then(cache => Promise.allSettled(APP_ASSETS.map(a => cache.add(a))))
       .then(() => self.skipWaiting())
@@ -57,37 +48,66 @@ self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET') return;
   const url = e.request.url;
 
-  // CDN libraries we depend on (React, Babel, the Supabase client, fonts).
-  // These are safe to cache for offline use.
   const isCDN = url.includes('unpkg.com') || url.includes('cdn.jsdelivr.net')
              || url.includes('fonts.googleapis') || url.includes('fonts.gstatic');
   const isSameOrigin = new URL(url).origin === self.location.origin;
 
-  // Supabase (and any other cross-origin API): network-only, never cached,
-  // otherwise reads would be served stale after writes.
+  // Supabase (and any other cross-origin API): network-only, never cached.
   if (!isCDN && !isSameOrigin) return;
 
-  // App files and CDN libs: network-first so a deploy is picked up on the next
-  // load without bumping CACHE; fall back to cache when offline.
-  e.respondWith(
-    fetch(e.request)
-      .then(res => {
-        if (res && res.ok) {
-          const clone = res.clone();
-          caches.open(CACHE).then(cache => cache.put(e.request, clone));
-        }
-        return res;
+  // Version-pinned CDN libraries: cache-first.
+  if (isCDN) {
+    e.respondWith(
+      caches.match(e.request).then(cached => {
+        if (cached) return cached;
+        return fetch(e.request).then(res => {
+          if (res && res.ok) {
+            const clone = res.clone();
+            caches.open(CACHE).then(cache => cache.put(e.request, clone));
+          }
+          return res;
+        });
       })
-      .catch(() => caches.match(e.request).then(c => {
-        if (c) return c;
-        // Only a page navigation may fall back to the app shell. A failed
-        // SUB-RESOURCE (script, style, image) must NOT be answered with
-        // index.html — doing so serves HTML where JavaScript is expected, which
-        // Babel rejects with "Unexpected token <", leaving components undefined
-        // and the whole page blank. Fail honestly instead so the error is real
-        // and the error boundary can offer a recovery.
-        if (e.request.mode === 'navigate') return caches.match('./index.html');
-        return Response.error();
-      }))
+    );
+    return;
+  }
+
+  // HTML navigations: network-first so deploys reach users immediately,
+  // falling back to cached shell when offline.
+  if (e.request.mode === 'navigate') {
+    e.respondWith(
+      fetch(e.request)
+        .then(res => {
+          if (res && res.ok) {
+            const clone = res.clone();
+            caches.open(CACHE).then(cache => cache.put(e.request, clone));
+          }
+          return res;
+        })
+        .catch(() => caches.match(e.request).then(c => c || caches.match('./index.html')))
+    );
+    return;
+  }
+
+  // Same-origin sub-resources (bundles, CSS, icons, manifests):
+  // stale-while-revalidate for instant page loads and refreshes.
+  e.respondWith(
+    caches.match(e.request).then(cached => {
+      const networkFetch = fetch(e.request)
+        .then(res => {
+          if (res && res.ok) {
+            const clone = res.clone();
+            caches.open(CACHE).then(cache => cache.put(e.request, clone));
+          }
+          return res;
+        })
+        .catch(() => null);
+
+      if (cached) {
+        e.waitUntil(networkFetch);
+        return cached;
+      }
+      return networkFetch.then(res => res || Response.error());
+    })
   );
 });

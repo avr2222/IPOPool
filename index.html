@@ -18,11 +18,21 @@
   <link rel="manifest" href="manifest.json" id="pwa-manifest" />
   <script>
     (function () {
-      if (/#\/me\/?$/.test(location.hash) || /#\/apply\//.test(location.hash)) {
+      var isMember = /#\/me\/?$/.test(location.hash) || /#\/apply\//.test(location.hash) || /[?&]apply=/.test(location.search);
+      if (isMember) {
         document.getElementById('pwa-manifest').setAttribute('href', 'manifest-member.json');
       }
+      window.__ENTRY_CHUNK = isMember ? 'build/member.js' : 'build/admin.js';
+      var link = document.createElement('link');
+      link.rel = 'preload';
+      link.as = 'script';
+      link.href = window.__ENTRY_CHUNK;
+      document.head.appendChild(link);
     })();
   </script>
+  <link rel="preconnect" href="https://qsihyfliofsfpyakohif.supabase.co" crossorigin />
+  <link rel="preconnect" href="https://unpkg.com" crossorigin />
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
   <meta name="theme-color" content="#0B8A4B" />
   <meta name="mobile-web-app-capable" content="yes" />
 
@@ -289,22 +299,9 @@
 
   <!-- Supabase client config + data layer (plain JS, no babel needed) -->
   <script src="src/supabase-client.js"></script>
-  <script src="src/qrcode.js"></script>
   <script src="src/db.js"></script>
 
-  <!-- Tweaks + UI — precompiled from src/*.jsx by build.js (run `npm run build`
-       after editing any src/*.jsx). Plain scripts: no in-browser transpile. -->
-  <script src="build/tweaks-panel.js"></script>
-  <script src="build/charts.js"></script>
-  <script src="build/components.js"></script>
-  <script src="build/screens-auth.js"></script>
-  <script src="build/screens-member.js"></script>
-  <script src="build/screens-dashboard.js"></script>
-  <script src="build/screens-ipo.js"></script>
-  <script src="build/screens-pool.js"></script>
-  <script src="build/screens-settle.js"></script>
-  <script src="build/screens-manage.js"></script>
-  <script src="build/screens-settings.js"></script>
-  <script src="build/app.js"></script>
+  <!-- Core UI + shell (precompiled by build.js; member/admin chunks load on demand) -->
+  <script src="build/core.js"></script>
 </body>
 </html>

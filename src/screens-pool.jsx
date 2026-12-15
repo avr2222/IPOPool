@@ -123,26 +123,13 @@ function ProfitPooling({ navigate, id }) {
   const CAT_ORDER  = ['SME', 'Retail', 'sHNI', 'bHNI'];
   const categories = CAT_ORDER.filter(c => ipoAllots.some(a => a.category === c));
 
-  // Per-category math. Member shares split net profit equally per PAN APPLIED
-  // (not per allottee): every applicant in a category shares in the profit from
-  // that category's allotments, so someone with 2 PANs in sHNI gets 2× the
-  // perPan share. PoolMath distributes the rounding remainder so the member
-  // shares sum EXACTLY to the category net.
-  //
-  // memberBonuses is a SEPARATE, personal reward on top of the equal share:
-  // whoever actually got allotted keeps bonusRate% of their own after-tax gain
-  // for themselves before the rest is even pooled. It is added to, never
-  // instead of, memberShares.
-  const panToMember = (panId) => { const p = D.pan(panId); return p ? p.member : null; };
+  // Per-category summary math. Member shares and bonuses are populated right
+  // below from buildFinalizePayload so the preview matches Finalize to the rupee.
   const catData = categories.map(cat => {
     const catAllots = ipoAllots.filter(a => a.category === cat);
-    // This category's share of the IPO's single flat brokerage charge, not the
-    // whole charge again — see ratesForCategory.
     const cr = window.ratesForCategory(sel, cat);
     const math = window.PoolMath.category(catAllots, cr.stcg, cr.brok, cr.bonus);
-    const memberShares  = window.PoolMath.memberShares(catAllots, cr.stcg, cr.brok, panToMember, cr.bonus);
-    const memberBonuses = window.PoolMath.memberBonuses(catAllots, cr.stcg, cr.brok, cr.bonus, panToMember);
-    return { cat, catAllots, ...math, brok: cr.brok, bonusRate: cr.bonus, memberShares, memberBonuses };
+    return { cat, catAllots, ...math, brok: cr.brok, bonusRate: cr.bonus, memberShares: {}, memberBonuses: {} };
   });
 
   // Your combined share across ALL categories (pool share + personal bonus)

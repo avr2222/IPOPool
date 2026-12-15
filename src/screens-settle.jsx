@@ -9,6 +9,7 @@
 // and an optional WhatsApp reminder to the payer. Needs receiver.upiId (VPA).
 function UpiPay({ receiver, amount, payer, note }) {
   const [showQr, setShowQr] = useState(false);
+  const [qrReady, setQrReady] = useState(() => !!window.qrToSvg);
   const [copied, setCopied] = useState(false);
   const f = (n) => (window.DB ? window.DB.fmtINR(n) : '₹' + n);
   const vpa = receiver && receiver.upiId;
@@ -23,6 +24,14 @@ function UpiPay({ receiver, amount, payer, note }) {
     ? window.waReminder(payer.phone, `Please pay ${f(amount)} to ${receiver.name} · UPI: ${vpa} (IPO settlement)`)
     : '';
 
+  const toggleQr = () => {
+    const next = !showQr;
+    setShowQr(next);
+    if (next && !window.qrToSvg && window.loadScriptOnce) {
+      window.loadScriptOnce('src/qrcode.js').then(() => setQrReady(true)).catch(() => {});
+    }
+  };
+
   const btn = { border: '1px solid var(--border-strong)', borderRadius: 'var(--r-sm)', padding: '5px 10px', fontSize: 12, fontWeight: 700, background: 'var(--surface)', color: 'var(--ink-2)', cursor: 'pointer', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 5 };
   const payBtn = { ...btn, border: '1px solid var(--profit)', background: 'var(--profit-soft)', color: 'var(--profit)' };
 
@@ -30,13 +39,15 @@ function UpiPay({ receiver, amount, payer, note }) {
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8, alignItems: 'flex-end' }}>
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
         <a href={uri} style={payBtn}>↗ Pay via UPI</a>
-        <button onClick={() => setShowQr(s => !s)} style={{ ...btn, background: showQr ? 'var(--surface-2)' : 'var(--surface)' }}>▤ QR</button>
+        <button onClick={toggleQr} style={{ ...btn, background: showQr ? 'var(--surface-2)' : 'var(--surface)' }}>▤ QR</button>
         <button onClick={copy} style={btn}>{copied ? '✓ Copied' : '⧉ Copy UPI'}</button>
         {waLink && <a href={waLink} target="_blank" rel="noopener noreferrer" style={btn}>Remind</a>}
       </div>
       {showQr && (
         <div style={{ background: '#fff', padding: 10, borderRadius: 10, border: '1px solid var(--border)' }}>
-          <div style={{ width: 140, height: 140 }} dangerouslySetInnerHTML={{ __html: (window.qrToSvg ? window.qrToSvg(uri) : '') }} />
+          {qrReady && window.qrToSvg
+            ? <div style={{ width: 140, height: 140 }} dangerouslySetInnerHTML={{ __html: window.qrToSvg(uri) }} />
+            : <div style={{ width: 140, height: 140, display: 'grid', placeItems: 'center', fontSize: 12, color: '#666' }}>Loading QR…</div>}
           <div style={{ fontSize: 10.5, color: '#555', textAlign: 'center', marginTop: 4 }}>{f(amount)} → {receiver.name}</div>
         </div>
       )}
@@ -225,50 +236,39 @@ function SettlementLedger({ navigate, id }) {
   // per-category equal for Mainboard), so this band reconciles exactly with the
   // ledger rows below instead of re-deriving per category. amount already folds
   // in your personal allotted-PAN bonus, matching what was settled.
-  const myCatAmounts = {};   // category -> { amount, pans, bonus }
-  // Live PAN-count per (member|category). The count frozen into the ledger at
-  // finalize only tallied the holder's own allotted PAN, so a backer paid
-  // through several of their funding PANs showed too few (e.g. "1 PAN" for a
-  // member who funded via two). Recompute it from the same payload Finalize
-  // uses and prefer it for display; amounts stay frozen (ledgerStale flags any
-  // real drift separately).
+  const finalizePayload = useMemo(
+    () => window.buildFinalizePayload(selIpo),
+    [selIpo, ipoAllots, stcgRate, brokerageAmt, bonusRate]
+  );
+
+  const myCatAmounts = {};
   const livePansByRow = {};
-  (() => {
-    const pay = window.buildFinalizePayload(selIpo);
-    pay.rows.forEach(r => { livePansByRow[r.memberId + '|' + r.category] = r.pans; });
-    pay.rows.filter(r => r.memberId === me?.id).forEach(r => {
+  (finalizePayload.rows || []).forEach(r => {
+    livePansByRow[r.memberId + '|' + r.category] = r.pans;
+    if (r.memberId === me?.id) {
       myCatAmounts[r.category] = { amount: r.amount, pans: r.pans, bonus: r.bonusAmount || 0 };
-    });
-  })();
+    }
+  });
   const myShare = Object.keys(myCatAmounts).reduce((s, c) => s + myCatAmounts[c].amount, 0);
 
-  // Settlement rows for this IPO
+  // Settlement rows for this IPO (synced when D.settlements updates via SWR/Realtime)
   const [rows, setRows] = useState(D.settlements.filter(s => s.ipo === selIpo));
+  useEffect(() => {
+    setRows(D.settlements.filter(s => s.ipo === selIpo));
+  }, [D.settlements, selIpo]);
 
-  // A settlement row is a snapshot taken at Finalize. Editing allotments
-  // afterwards — a corrected sell price, a category change, a PAN that turned
-  // out not to be allotted — changes what the pool math produces but leaves the
-  // ledger untouched, so the amounts here can quietly stop matching the data
-  // they came from. Rather than trust a flag, recompute the split and compare:
-  // it catches every route by which the two can diverge.
   const ledgerStale = useMemo(() => {
     if (!rows.length) return false;
-    // Compare the stored rows against the SAME payload Finalize writes
-    // (buildFinalizePayload is SME-aware — combined lot/cap split for SME,
-    // per-category equal for Mainboard). Recomputing with a per-category
-    // split here would never match an SME ledger and flag it stale forever.
-    const pay = window.buildFinalizePayload(selIpo);
     const expected = {};
-    pay.rows.forEach(r => { expected[r.memberId + '|' + r.category] = r.amount; });
+    (finalizePayload.rows || []).forEach(r => { expected[r.memberId + '|' + r.category] = r.amount; });
     const seen = new Set();
     for (const r of rows) {
       const k = r.member + '|' + r.category;
       seen.add(k);
       if (expected[k] === undefined || expected[k] !== r.amount) return true;
     }
-    // A member who now qualifies (amount ≠ 0) but has no ledger row is equally stale.
     return Object.keys(expected).some(k => !seen.has(k));
-  }, [rows, ipoAllots, categories, selIpo]);
+  }, [rows, finalizePayload]);
 
   // ── Net position per member, for ONE IPO's pool (single source for both the
   // transfer plan and the net-position display, so the two can never drift,
@@ -290,7 +290,7 @@ function SettlementLedger({ navigate, id }) {
     // the pre-finalize "Estimated transfer plan" computes real transfers.
     const owedRows = settleRows.length > 0
       ? settleRows.map(r => ({ memberId: r.member, amount: r.amount }))
-      : (window.buildFinalizePayload(ipoId).rows || []);
+      : (ipoId === selIpo ? (finalizePayload.rows || []) : (window.buildFinalizePayload(ipoId).rows || []));
 
     const memberOwed = {};
     owedRows.forEach(r => { memberOwed[r.memberId] = (memberOwed[r.memberId] || 0) + r.amount; });
@@ -998,7 +998,7 @@ function SettlementLedger({ navigate, id }) {
         estimate={rows.length === 0}
         naiveCount={rows.length > 0
           ? rows.filter(r => r.amount !== 0).length
-          : (window.buildFinalizePayload(selIpo).rows || []).filter(r => r.amount !== 0).length}
+          : (finalizePayload.rows || []).filter(r => r.amount !== 0).length}
         footnote={`Net = allotted gain − ${stcgRate}% STCG − charges − pool share. Positive = owes others; negative = owed by others.`} />
       </>
       )}
