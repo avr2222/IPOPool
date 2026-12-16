@@ -239,27 +239,41 @@ BEGIN
            i.name,
            coalesce(i.short_name, split_part(i.name, ' ', 1)) AS short,
            i.type,
-           i.status,
+           -- Mirrors deriveIpoStatus() in src/db.js: ipos.status defaults to
+           -- 'Upcoming' in the DB and is rarely updated, so live status must
+           -- be derived from pool/allotment activity and calendar dates first.
+           CASE
+             WHEN EXISTS (SELECT 1 FROM profit_pools pp WHERE pp.ipo_id = i.id) THEN 'Listed'
+             WHEN EXISTS (
+               SELECT 1 FROM applications a
+               JOIN allotments al ON al.application_id = a.id
+               WHERE a.ipo_id = i.id AND al.status IN ('allotted', 'not_allotted')
+             ) THEN 'Listed'
+             WHEN i.list_date IS NOT NULL AND v_today_ist >= i.list_date THEN 'Listed'
+             WHEN i.close_date IS NOT NULL AND v_today_ist > i.close_date THEN 'Closed'
+             WHEN i.open_date IS NOT NULL AND v_today_ist >= i.open_date THEN 'Open'
+             WHEN i.open_date IS NULL AND i.close_date IS NOT NULL AND v_today_ist <= i.close_date THEN 'Open'
+             WHEN i.open_date IS NOT NULL AND v_today_ist < i.open_date THEN 'Upcoming'
+             ELSE coalesce(i.status, 'Upcoming')
+           END AS live_status,
            i.band_low,
            i.band_high,
            i.lot_size,
            i.lot_value,
            i.open_date,
            i.close_date,
-           (i.status = 'Open' AND (i.close_date IS NULL OR i.close_date >= v_today_ist)) AS can_apply,
            (SELECT count(*) FROM my_apps ma WHERE ma.ipo_id = i.id) AS my_applied,
            (SELECT count(*) FROM my_pans) AS total_pans
     FROM ipos i
-    WHERE i.status IN ('Open', 'Upcoming')
-      AND (i.status = 'Upcoming' OR i.close_date IS NULL OR i.close_date >= v_today_ist)
-      AND NOT EXISTS (
-        SELECT 1 FROM profit_pools pp
-        JOIN settlements s ON s.pool_id = pp.id
-        WHERE pp.ipo_id = i.id
-      )
-    ORDER BY CASE WHEN i.status = 'Open' THEN 0 ELSE 1 END,
-             i.close_date ASC NULLS LAST,
-             i.open_date ASC NULLS LAST
+  ),
+  active_open_ipos AS (
+    SELECT *,
+           (live_status = 'Open') AS can_apply
+    FROM open_ipo_rows
+    WHERE live_status IN ('Open', 'Upcoming')
+    ORDER BY CASE WHEN live_status = 'Open' THEN 0 ELSE 1 END,
+             close_date ASC NULLS LAST,
+             open_date ASC NULLS LAST
     LIMIT 12
   )
   SELECT jsonb_build_object(
@@ -289,7 +303,7 @@ BEGIN
         'name',       oi.name,
         'short',      oi.short,
         'type',       oi.type,
-        'status',     oi.status,
+        'status',     oi.live_status,
         'band_low',   oi.band_low,
         'band_high',  oi.band_high,
         'lot_size',   oi.lot_size,
@@ -300,7 +314,7 @@ BEGIN
         'my_applied', oi.my_applied,
         'total_pans', oi.total_pans
       ))
-      FROM open_ipo_rows oi
+      FROM active_open_ipos oi
     ), '[]'::jsonb),
     'payouts', coalesce((
       SELECT jsonb_agg(jsonb_build_object(

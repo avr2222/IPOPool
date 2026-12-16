@@ -7,7 +7,8 @@
 
 const MEMBER_CATS = ['Retail', 'sHNI', 'bHNI'];
 const MEMBER_SESSION_KEY = 'ipopool_member';
-const MEMBER_SUMMARY_CACHE_PREFIX = 'ipopool_member_summary_v1_';
+const MEMBER_SUMMARY_CACHE_PREFIX = 'ipopool_member_summary_v2_';
+const MEMBER_SUMMARY_OLD_PREFIX = 'ipopool_member_summary_v1_';
 const MEMBER_LAST_PAN_KEY = 'ipopool_member_last_pan';
 const MEMBER_A2HS_DISMISSED_KEY = 'ipopool_a2hs_dismissed';
 
@@ -22,9 +23,17 @@ function memberSummaryCacheKey(session) {
 function clearMemberSummaryCaches() {
   try {
     Object.keys(localStorage).forEach(k => {
-      if (k.indexOf(MEMBER_SUMMARY_CACHE_PREFIX) === 0) localStorage.removeItem(k);
+      if (k.indexOf(MEMBER_SUMMARY_CACHE_PREFIX) === 0 || k.indexOf(MEMBER_SUMMARY_OLD_PREFIX) === 0) {
+        localStorage.removeItem(k);
+      }
     });
   } catch (e) {}
+}
+
+function fmtPriceBand(low, high) {
+  if (!high && !low) return '';
+  if (low && high && Number(low) !== Number(high)) return `₹${low}–${high}`;
+  return `₹${high || low}`;
 }
 
 function fmtShortDate(d) {
@@ -522,7 +531,7 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
                         <Badge tone={oi.type === 'SME' ? 'sme' : 'mainboard'} style={{ fontSize: 10 }}>{oi.type}</Badge>
                       </div>
                       <div style={{ fontSize: 11.5, color: 'var(--ink-3)', marginTop: 2, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                        {oi.band_high ? <span>₹{oi.band_low}–{oi.band_high}</span> : null}
+                        {(oi.band_high || oi.band_low) ? <span>{fmtPriceBand(oi.band_low, oi.band_high)}</span> : null}
                         {oi.close_date && <span>· Closes {fmtShortDate(oi.close_date)}</span>}
                         {!oi.can_apply && oi.open_date && <span>· Opens {fmtShortDate(oi.open_date)}</span>}
                       </div>
@@ -1293,7 +1302,7 @@ function MemberLogin({ ipo, onLogin, expired, applyMode, onSwitchToAdmin }) {
             <div style={{ fontSize: 15, fontWeight: 800 }}>{ipo.name}</div>
             <div style={{ fontSize: 12, color: 'var(--ink-3)', display: 'flex', gap: 6, alignItems: 'center' }}>
               <Badge tone={ipo.type === 'SME' ? 'sme' : 'mainboard'}>{ipo.type}</Badge>
-              {ipo.band_high ? <span>₹{ipo.band_low}–{ipo.band_high}</span> : null}
+              {(ipo.band_high || ipo.band_low) ? <span>{fmtPriceBand(ipo.band_low, ipo.band_high)}</span> : null}
             </div>
           </div>
         </div>

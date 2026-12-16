@@ -297,7 +297,7 @@ async function run() {
       cashflows: [],
       open_ipos: [
         { id: 'open1', name: 'Acme Tech IPO', short: 'Acme', type: 'Mainboard', status: 'Open', band_low: 100, band_high: 105, close_date: '2026-12-20', can_apply: true, my_applied: 1, total_pans: 2 },
-        { id: 'up1', name: 'Beta Fin Ltd', short: 'Beta', type: 'SME', status: 'Upcoming', open_date: '2026-12-22', can_apply: false, my_applied: 0, total_pans: 2 },
+        { id: 'up1', name: 'Beta Fin Ltd', short: 'Beta', type: 'SME', status: 'Upcoming', band_low: null, band_high: 331, open_date: '2026-12-22', can_apply: false, my_applied: 0, total_pans: 2 },
       ],
       payouts: [
         { id: 's1', ipo_id: 'i1', short: 'Alpha', name: 'Alpha', type: 'Mainboard', category: 'Retail', amount: 4500, bonus: 0, status: 'pending', paid_date: null },
@@ -316,7 +316,7 @@ async function run() {
         { pan_id: 'p2', holder: 'Spouse', relation: 'Spouse', pool_share: 8000, bonus: 500, total: 8500 },
       ],
     };
-    const cacheKey = 'ipopool_member_summary_v1_' + session.memberId + '_head';
+    const cacheKey = 'ipopool_member_summary_v2_' + session.memberId + '_head';
     env.ls.setItem(cacheKey, JSON.stringify(sampleData));
 
     let openedApply = null;
@@ -328,9 +328,11 @@ async function run() {
       onRefresh: () => {},
     }));
     const txt = collectText(summaryTree);
-    check('SWR cached view renders Open & Upcoming IPOs, Pending payout, Received till date, and Settlement payouts',
+    check('SWR cached view renders Open & Upcoming IPOs, clean price band without leading dash, Pending payout, Received till date, and Settlement payouts',
       /Open & Upcoming IPOs/.test(txt)
       && /Acme Tech IPO/.test(txt)
+      && /₹331/.test(txt)
+      && !/₹\s*[–-]\s*331/.test(txt)
       && /Pending payout:/.test(txt)
       && /venkat@okicici/.test(txt)
       && /Received till date/.test(txt)
