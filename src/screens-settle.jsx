@@ -23,6 +23,7 @@ function UpiPay({ receiver, amount, payer, note }) {
   const waLink = payer && payer.phone
     ? window.waReminder(payer.phone, `Please pay ${f(amount)} to ${receiver.name} · UPI: ${vpa} (IPO settlement)`)
     : '';
+  const missingPhone = payer && !payer.phone;
 
   const toggleQr = () => {
     const next = !showQr;
@@ -37,11 +38,13 @@ function UpiPay({ receiver, amount, payer, note }) {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8, alignItems: 'flex-end' }}>
-      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end', alignItems: 'center' }}>
         <a href={uri} style={payBtn}>↗ Pay via UPI</a>
         <button onClick={toggleQr} style={{ ...btn, background: showQr ? 'var(--surface-2)' : 'var(--surface)' }}>▤ QR</button>
         <button onClick={copy} style={btn}>{copied ? '✓ Copied' : '⧉ Copy UPI'}</button>
-        {waLink && <a href={waLink} target="_blank" rel="noopener noreferrer" style={btn}>Remind</a>}
+        {waLink
+          ? <a href={waLink} target="_blank" rel="noopener noreferrer" style={btn}>Remind</a>
+          : missingPhone && <span style={{ fontSize: 11, color: 'var(--ink-3)' }} title="Add phone in Admin → Members to enable Remind">No phone — add in Members</span>}
       </div>
       {showQr && (
         <div style={{ background: '#fff', padding: 10, borderRadius: 10, border: '1px solid var(--border)' }}>
@@ -50,15 +53,6 @@ function UpiPay({ receiver, amount, payer, note }) {
             : <div style={{ width: 140, height: 140, display: 'grid', placeItems: 'center', fontSize: 12, color: '#666' }}>Loading QR…</div>}
           <div style={{ fontSize: 10.5, color: '#555', textAlign: 'center', marginTop: 4 }}>{f(amount)} → {receiver.name}</div>
         </div>
-      )}
-      {inspectMember && window.MemberIpoModal && (
-        <window.MemberIpoModal
-          ipoId={inspectMember.ipoId || selIpo}
-          memberId={inspectMember.memberId}
-          category={inspectMember.category}
-          ledgerAmount={inspectMember.ledgerAmount}
-          ledgerStatus={inspectMember.ledgerStatus}
-          onClose={() => setInspectMember(null)} />
       )}
     </div>
   );
@@ -69,7 +63,21 @@ function UpiPay({ receiver, amount, payer, note }) {
 // across-pools view below, driven by whichever transferPlan/netPositions the
 // caller passes in, so the two presentations can never drift apart.
 function TransferPlanCard({ D, f, transferPlan, netPositions, title, subtitle, naiveCount, footnote, estimate }) {
+  const [copiedPlan, setCopiedPlan] = useState(false);
   if (!transferPlan.length) return null;
+  const copyPlan = () => {
+    const lines = transferPlan.map(t => {
+      const payer = D.member(t.from);
+      const receiver = D.member(t.to);
+      if (!payer || !receiver) return null;
+      return `${payer.name} → ${receiver.name}: ${f(t.amount)}${receiver.upiId ? ` (${receiver.upiId})` : ''}`;
+    }).filter(Boolean);
+    try {
+      navigator.clipboard.writeText(lines.join('\n'));
+      setCopiedPlan(true);
+      setTimeout(() => setCopiedPlan(false), 1500);
+    } catch (e) {}
+  };
   return (
     <Card pad={0}>
       <div style={{ padding: '14px 18px', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
@@ -87,11 +95,16 @@ function TransferPlanCard({ D, f, transferPlan, netPositions, title, subtitle, n
             </div>
           )}
         </div>
-        {naiveCount > 0 && (
-          <div style={{ fontSize: 12, color: 'var(--ink-3)', fontWeight: 600 }}>
-            (without pooling this would be {naiveCount} transfers)
-          </div>
-        )}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          {naiveCount > 0 && (
+            <div style={{ fontSize: 12, color: 'var(--ink-3)', fontWeight: 600 }}>
+              (without pooling this would be {naiveCount} transfers)
+            </div>
+          )}
+          <Button variant="ghost" size="sm" icon={copiedPlan ? 'check' : 'copy'} onClick={copyPlan}>
+            {copiedPlan ? 'Copied plan' : 'Copy plan'}
+          </Button>
+        </div>
       </div>
       <div style={{ padding: '8px 18px 18px' }}>
         {transferPlan.map((t, i) => {
@@ -368,13 +381,29 @@ function SettlementLedger({ navigate, id }) {
   const [tab,     setTab]     = useState('All');
   const [marking, setMarking] = useState(null);
   const [inspectMember, setInspectMember] = useState(null);
+  const [settleQuery, setSettleQuery] = useState('');
+  const [confirmBulk, setConfirmBulk] = useState(null); // null | 'single' | 'combined'
+
+  useEffect(() => {
+    if (!confirmBulk) return;
+    const onKey = (e) => { if (e.key === 'Escape') setConfirmBulk(null); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [confirmBulk]);
 
   const pendingRows    = rows.filter(r => r.status === 'Pending');
   const paidRows       = rows.filter(r => r.status === 'Paid');
   const pendingPayout  = pendingRows.reduce((s, r) => s + r.amount, 0);
   const paidPayout     = paidRows.reduce((s, r) => s + r.amount, 0);
   const settledCount   = paidRows.length;
-  const filteredBase   = tab === 'All' ? rows : tab === 'Pending' ? pendingRows : paidRows;
+  const settleQ        = settleQuery.trim().toLowerCase();
+  const filteredBase   = (tab === 'All' ? rows : tab === 'Pending' ? pendingRows : paidRows).filter(r => {
+    if (!settleQ) return true;
+    const m = D.member(r.member);
+    return String(m?.name || '').toLowerCase().includes(settleQ)
+      || String(m?.email || '').toLowerCase().includes(settleQ)
+      || String(r.category || '').toLowerCase().includes(settleQ);
+  });
   const ledgerCols = [
     { key: 'member',   label: 'Member',   align: 'left',  get: r => (D.member(r.member) || {}).name || '' },
     { key: 'category', label: 'Category', align: 'left',  get: r => r.category || '' },
@@ -476,6 +505,12 @@ function SettlementLedger({ navigate, id }) {
     });
     return Object.values(map).sort((a, b) => Math.abs(b.pending) - Math.abs(a.pending));
   })();
+  const filteredCombinedGroups = settleQ
+    ? combinedPendingGroups.filter(g => {
+        const m = D.member(g.member);
+        return String(m?.name || '').toLowerCase().includes(settleQ) || String(m?.email || '').toLowerCase().includes(settleQ);
+      })
+    : combinedPendingGroups;
   const combinedTotal   = combinedRows.reduce((s, r) => s + r.amount, 0);
   const combinedPending = combinedRows.filter(r => r.status === 'Pending').reduce((s, r) => s + r.amount, 0);
   const combinedPaid    = combinedRows.filter(r => r.status === 'Paid').reduce((s, r) => s + r.amount, 0);
@@ -643,7 +678,9 @@ function SettlementLedger({ navigate, id }) {
                   <div style={{ fontSize: 12, color: 'var(--ink-3)', marginTop: 2 }}>One pending total per member, summed across every open IPO</div>
                 </div>
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                  <Button variant="primary" size="sm" icon="check" onClick={markAllCombinedPaid}
+                  <input value={settleQuery} onChange={e => setSettleQuery(e.target.value)} placeholder="Search member…" aria-label="Search member"
+                    style={{ width: 170, padding: '6px 10px', borderRadius: 'var(--r-sm)', border: '1px solid var(--border-strong)', background: 'var(--surface)', color: 'var(--ink)', fontSize: 12.5, outline: 'none' }} />
+                  <Button variant="primary" size="sm" icon="check" onClick={() => setConfirmBulk('combined')}
                     style={{ opacity: combineMarking ? .7 : 1, pointerEvents: combineMarking ? 'none' : 'auto' }}>
                     {combineMarking === 'all' ? 'Marking…' : `Mark all paid (${combinedPendingGroups.length})`}
                   </Button>
@@ -661,7 +698,7 @@ function SettlementLedger({ navigate, id }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {combinedPendingGroups.map(g => {
+                    {filteredCombinedGroups.map(g => {
                       const m = D.member(g.member);
                       if (!m) return null;
                       const ipoCount = Object.keys(g.ipoAmounts).length;
@@ -704,6 +741,9 @@ function SettlementLedger({ navigate, id }) {
                         </tr>
                       );
                     })}
+                    {filteredCombinedGroups.length === 0 && (
+                      <tr><td colSpan={4} style={{ padding: '24px 18px', textAlign: 'center', color: 'var(--ink-3)', fontSize: 13 }}>No members match “{settleQuery}”.</td></tr>
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -827,6 +867,8 @@ function SettlementLedger({ navigate, id }) {
             <div style={{ fontSize: 12, color: 'var(--ink-3)', marginTop: 2 }}>{ipo.name} · {catSummaries.map(d => `${d.cat}: ${f(d.net, {compact:true})} net`).join(' · ')}</div>
           </div>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <input value={settleQuery} onChange={e => setSettleQuery(e.target.value)} placeholder="Search member…" aria-label="Search member"
+              style={{ width: 165, padding: '6px 10px', borderRadius: 'var(--r-sm)', border: '1px solid var(--border-strong)', background: 'var(--surface)', color: 'var(--ink)', fontSize: 12.5, outline: 'none' }} />
             <Segmented
               options={[`All (${rows.length})`, `Pending (${pendingRows.length})`, `Paid (${paidRows.length})`]}
               value={tab === 'All' ? `All (${rows.length})` : tab === 'Pending' ? `Pending (${pendingRows.length})` : `Paid (${paidRows.length})`}
@@ -834,7 +876,7 @@ function SettlementLedger({ navigate, id }) {
               size="sm" />
             {pendingRows.length > 0 && !isSettled && (
               <Button variant="primary" size="sm" icon="check"
-                onClick={markAllPaid}
+                onClick={() => setConfirmBulk('single')}
                 style={{ opacity: markingAll ? .7 : 1, pointerEvents: markingAll ? 'none' : 'auto' }}>
                 {markingAll ? 'Marking…' : `Mark all paid (${pendingRows.length})`}
               </Button>
@@ -944,7 +986,7 @@ function SettlementLedger({ navigate, id }) {
                 );
               })}
               {filtered.length === 0 && (
-                <tr><td colSpan={5} style={{ padding: '28px 18px', textAlign: 'center', color: 'var(--ink-3)', fontSize: 13 }}>No entries for this filter.</td></tr>
+                <tr><td colSpan={6} style={{ padding: '28px 18px', textAlign: 'center', color: 'var(--ink-3)', fontSize: 13 }}>No entries for this filter.</td></tr>
               )}
             </tbody>
           </table>
@@ -1031,6 +1073,37 @@ function SettlementLedger({ navigate, id }) {
           : (finalizePayload.rows || []).filter(r => r.amount !== 0).length}
         footnote={`Net = allotted gain − ${stcgRate}% STCG − charges − pool share. Positive = owes others; negative = owed by others.`} />
       </>
+      )}
+
+      {confirmBulk && (
+        <div className="modal-overlay" onClick={e => { if (e.target === e.currentTarget) setConfirmBulk(null); }}
+          style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.45)', zIndex: 70, display: 'grid', placeItems: 'center', padding: 16 }}>
+          <div className="modal-card" style={{ background: 'var(--surface)', borderRadius: 'var(--r-lg)', width: '100%', maxWidth: 410, padding: 24, boxShadow: 'var(--sh-pop)', display: 'flex', flexDirection: 'column', gap: 14, animation: 'popIn .22s cubic-bezier(.2,.7,.3,1)' }}>
+            <div style={{ fontSize: 16, fontWeight: 800 }}>
+              {confirmBulk === 'combined' ? 'Mark all combined payouts paid?' : 'Mark all pending payouts paid?'}
+            </div>
+            <div style={{ fontSize: 13.5, color: 'var(--ink-2)', lineHeight: 1.6 }}>
+              {confirmBulk === 'combined'
+                ? <>This marks <strong>{combinedRows.filter(r => r.status === 'Pending').length} pending entries</strong> across <strong>{combinedPendingGroups.length} member{combinedPendingGroups.length !== 1 ? 's' : ''}</strong> totalling <strong>{f(combinedPending)}</strong> as paid and settles completed pools.</>
+                : <>This marks <strong>{pendingRows.length} pending settlement{pendingRows.length !== 1 ? 's' : ''}</strong> for <strong>{ipo?.short || 'this IPO'}</strong> totalling <strong>{f(pendingPayout)}</strong> as paid and marks the pool settled.</>}
+            </div>
+            <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
+              <button type="button" onClick={() => setConfirmBulk(null)}
+                style={{ border: '1px solid var(--border)', borderRadius: 'var(--r-md)', padding: '9px 16px', background: 'var(--surface)', color: 'var(--ink)', fontWeight: 700, fontSize: 13.5, cursor: 'pointer' }}>
+                Cancel
+              </button>
+              <button type="button" onClick={async () => {
+                const mode = confirmBulk;
+                setConfirmBulk(null);
+                if (mode === 'combined') await markAllCombinedPaid();
+                else await markAllPaid();
+              }}
+                style={{ border: 'none', borderRadius: 'var(--r-md)', padding: '9px 18px', background: 'var(--brand)', color: '#fff', fontWeight: 700, fontSize: 13.5, cursor: 'pointer' }}>
+                Yes, mark all paid
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {inspectMember && window.MemberIpoModal && (

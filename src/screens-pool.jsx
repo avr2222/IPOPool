@@ -102,6 +102,12 @@ function MemberIpoModal({ ipoId, memberId, category: initialCat, ledgerAmount, l
   const data = useMemo(() => D.memberIpoBreakdown(ipoId, memberId), [ipoId, memberId, D.allotments, D.pools]);
   const [catFilter, setCatFilter] = useState(initialCat || null);
 
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
   if (!member || !data || !data.ipo) return null;
   const ipo = data.ipo;
   const isSME = ipo.type === 'SME';
@@ -148,9 +154,9 @@ function MemberIpoModal({ ipoId, memberId, category: initialCat, ledgerAmount, l
 
           {/* Summary band */}
           <div style={{ display: 'grid', gridTemplateColumns: totalBonus !== 0 ? 'repeat(3, 1fr)' : 'repeat(2, 1fr)', gap: 10 }}>
-            <div style={{ padding: '11px 14px', borderRadius: 'var(--r-md)', background: total >= 0 ? 'var(--profit-soft)' : 'var(--loss-soft)', border: `1px solid ${total >= 0 ? 'var(--profit)' : 'var(--loss)'}` }}>
+            <div style={{ padding: '11px 14px', borderRadius: 'var(--r-md)', background: total > 0 ? 'var(--profit-soft)' : total < 0 ? 'var(--loss-soft)' : 'var(--surface-2)', border: `1px solid ${total > 0 ? 'var(--profit)' : total < 0 ? 'var(--loss)' : 'var(--border)'}` }}>
               <div style={{ fontSize: 11, color: 'var(--ink-2)', fontWeight: 600 }}>Total profit</div>
-              <div className="num" style={{ fontSize: 20, fontWeight: 800, color: total >= 0 ? 'var(--profit)' : 'var(--loss)', marginTop: 2 }}>{f(total)}</div>
+              <div className="num" style={{ fontSize: 20, fontWeight: 800, color: total > 0 ? 'var(--profit)' : total < 0 ? 'var(--loss)' : 'var(--ink-2)', marginTop: 2 }}>{f(total)}</div>
             </div>
             <div style={{ padding: '11px 14px', borderRadius: 'var(--r-md)', background: 'var(--surface-2)', border: '1px solid var(--border)' }}>
               <div style={{ fontSize: 11, color: 'var(--ink-3)', fontWeight: 600 }}>Pool share</div>
@@ -294,6 +300,13 @@ function ProfitPooling({ navigate, id }) {
   const [inspectMember, setInspectMember] = useState(null);
   const effectiveShow = showSettled || activeTabPools.length === 0;
   const visiblePools  = effectiveShow ? [...activeTabPools, ...settledPools] : activeTabPools;
+
+  useEffect(() => {
+    if (!confirmFinal) return;
+    const onKey = (e) => { if (e.key === 'Escape') setConfirmFinal(false); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [confirmFinal]);
 
   if (!listedPools.length) return (
     <Card pad={32} style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 14 }}>
@@ -472,6 +485,25 @@ function ProfitPooling({ navigate, id }) {
           <Button variant="ghost" size="sm" icon="ledger" onClick={() => navigate('settlement', { id: sel })}>View ledger</Button>
         </div>
       )}
+
+      {/* Top quick-action bar so admin doesn't need to scroll past category breakdowns */}
+      {totalAllotted > 0 && pool?.status !== 'Settled' && (() => {
+        const noProfit = totalNet === 0 && totalBonus === 0;
+        const hasLedgerRows = D.settlements.some(s => s.ipo === sel);
+        return (
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '10px 16px', background: 'var(--surface)', borderRadius: 'var(--r-md)', border: '1px solid var(--border)', flexWrap: 'wrap' }}>
+            <div style={{ fontSize: 12.5, color: 'var(--ink-2)', fontWeight: 600 }}>
+              {hasLedgerRows ? 'Settlement ledger generated for this IPO.' : (noProfit ? 'Allotted shares sold at cost — ready to mark settled.' : 'Split reviewed? Finalize payouts to generate the settlement ledger.')}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              {hasLedgerRows && <Button variant="ghost" size="sm" icon="ledger" onClick={() => navigate('settlement', { id: sel })}>View ledger ›</Button>}
+              <Button variant={noProfit ? 'ghost' : 'primary'} size="sm" icon="check" onClick={() => setConfirmFinal(true)}>
+                {noProfit ? 'Mark settled ›' : hasLedgerRows ? 'Re-finalize ›' : 'Finalize payouts ›'}
+              </Button>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Your combined share */}
       {myTotal !== 0 && (
@@ -747,18 +779,22 @@ function ProfitPooling({ navigate, id }) {
       })()}
 
       {/* Confirm finalize dialog */}
-      {confirmFinal && (
-        <div className="modal-overlay" style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.45)', zIndex: 70, display: 'grid', placeItems: 'center', padding: 16 }}>
+      {confirmFinal && (() => {
+        const uniqueMembers = new Set(catData.flatMap(d => Object.keys(d.memberShares))).size;
+        const totalPayout = totalNet + totalBonus;
+        return (
+        <div className="modal-overlay" onClick={e => { if (e.target === e.currentTarget) setConfirmFinal(false); }}
+          style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.45)', zIndex: 70, display: 'grid', placeItems: 'center', padding: 16 }}>
           <div className="modal-card" style={{ background: 'var(--surface)', borderRadius: 'var(--r-lg)', width: '100%', maxWidth: 400, padding: 24, boxShadow: 'var(--sh-pop)', display: 'flex', flexDirection: 'column', gap: 14, animation: 'popIn .22s cubic-bezier(.2,.7,.3,1)' }}>
             <div style={{ fontSize: 16, fontWeight: 800 }}>{totalNet === 0 && totalBonus === 0 ? 'Mark this IPO settled?' : 'Finalize payouts?'}</div>
             <div style={{ fontSize: 13.5, color: 'var(--ink-2)', lineHeight: 1.6 }}>
               {totalNet === 0 && totalBonus === 0
                 ? <>This IPO made <strong>no profit</strong> (allotted shares sold at cost), so there are no payouts to record. Finalizing marks the pool settled and moves it out of the active list.</>
-                : <>This will create settlement records for <strong>{catData.reduce((s, d) => s + Object.keys(d.memberShares).length, 0)} members</strong> totalling <strong>{f(totalNet)}</strong>. This cannot be easily undone.</>}
+                : <>This will create settlement records for <strong>{uniqueMembers} unique member{uniqueMembers !== 1 ? 's' : ''}</strong> totalling <strong>{f(totalPayout)}</strong>{totalBonus !== 0 ? ` (includes ${f(totalBonus)} bonus)` : ''}. This cannot be easily undone.</>}
             </div>
             {finalErr && <div style={{ color: 'var(--loss)', fontSize: 13, fontWeight: 600 }}>{finalErr}</div>}
             <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
-              <button onClick={() => setConfirmFinal(false)} style={{ border: '1px solid var(--border)', borderRadius: 'var(--r-md)', padding: '9px 16px', background: 'var(--surface)', fontWeight: 700, fontSize: 13.5, cursor: 'pointer' }}>Cancel</button>
+              <button onClick={() => setConfirmFinal(false)} style={{ border: '1px solid var(--border)', borderRadius: 'var(--r-md)', padding: '9px 16px', background: 'var(--surface)', color: 'var(--ink)', fontWeight: 700, fontSize: 13.5, cursor: 'pointer' }}>Cancel</button>
               <button onClick={async () => { await finalizePayouts(); setConfirmFinal(false); }}
                 style={{ border: 'none', borderRadius: 'var(--r-md)', padding: '9px 18px', background: 'var(--brand)', color: '#fff', fontWeight: 700, fontSize: 13.5, cursor: 'pointer', opacity: finalizing ? .7 : 1 }}>
                 {finalizing ? 'Saving…' : 'Yes, finalize'}
@@ -766,7 +802,8 @@ function ProfitPooling({ navigate, id }) {
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
         {pool?.status === 'Settled'

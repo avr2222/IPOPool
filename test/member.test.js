@@ -533,6 +533,149 @@ async function run() {
       && /PAN leaderboard/.test(dashTxt));
   }
 
+  // ── 5. Admin Settlement, Profit Pool, Members, IPO Details & Settings ─────
+  section('Admin Settlement, Profit Pool, Members, IPO Details & Settings');
+  {
+    const env = makeEnv('#/');
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'build', 'admin.js'), 'utf8'), env.win, { filename: 'build/admin.js' });
+    const { SettlementLedger, ProfitPooling, AdminPanel, IpoDetails, SettingsScreen, MemberIpoModal, fmtINR } = env.win;
+    const { React, renderNode, collectText, findNodes } = env.rt;
+
+    const ipos = [
+      { id: 'ipo-listed', short: 'LISTED', name: 'Listed Co', type: 'Mainboard', bandHigh: 100, lotSize: 15, retailLots: 1, shniLots: 14, status: 'Listed', listDate: '2026-12-01' },
+      { id: 'ipo-closed', short: 'CLOSED', name: 'Closed Co', type: 'SME', bandHigh: 200, lotSize: 600, retailLots: 1, shniLots: 3, status: 'Closed', close: '2026-12-10' },
+    ];
+    const members = [
+      { id: 'm1', name: 'Asha', email: 'asha@test.in', phone: '', upiId: 'asha@okaxis', role: 'Member', avatarHue: 100, you: false },
+      { id: 'm2', name: 'Venkat', email: 'venkat@test.in', phone: '9876543210', upiId: 'venkat@okicici', role: 'Admin', avatarHue: 200, you: true },
+      { id: 'm3', name: 'Rao', email: 'rao@test.in', phone: '', upiId: '', role: 'Member', avatarHue: 260, you: false },
+    ];
+    const pans = [
+      { id: 'p1', member: 'm1', holder: 'Asha Self', pan: 'AAAAA1111A', relation: 'Self', status: 'Active', lotOptOut: false },
+      { id: 'p2', member: 'm2', holder: 'Venkat Self', pan: 'BBBBB2222B', relation: 'Self', status: 'Inactive', lotOptOut: false },
+    ];
+    const allotments = [
+      { ipo: 'ipo-listed', pan: 'p1', category: 'Retail', lots: 1, shares: 15, invest: 1500, sellPrice: 200, gain: 1500, status: 'allotted' },
+      { ipo: 'ipo-listed', pan: 'p2', category: 'Retail', lots: 1, shares: 0, invest: 0, sellPrice: 0, gain: 0, status: 'not_allotted' },
+      { ipo: 'ipo-listed', pan: 'p1', category: 'sHNI', lots: 14, shares: 0, invest: 0, sellPrice: 0, gain: 0, status: 'not_allotted' },
+    ];
+    const pools = [{ ipo: 'ipo-listed', status: 'Distributing', totalProfit: 1200, stcg: 20, brokerage: 0, allotBonus: 0 }];
+    const settlements = [
+      { id: 's1', ipo: 'ipo-listed', member: 'm1', category: 'Retail', pans: 1, amount: 600, bonusAmount: 0, status: 'Pending', date: null },
+      { id: 's2', ipo: 'ipo-listed', member: 'm2', category: 'Retail', pans: 1, amount: 600, bonusAmount: 0, status: 'Pending', date: null },
+    ];
+
+    env.win.poolSetting = (k) => ({ stcg: 20, brokerage: 0, allotBonus: 0, idleRate: 2.5 }[k] ?? 0);
+    env.win.extraHolidaysText = () => '';
+    env.win.ratesForCategory = () => ({ stcg: 20, brok: 0, bonus: 0 });
+    env.win.buildFinalizePayload = () => ({
+      rows: [
+        { memberId: 'm1', category: 'Retail', pans: 1, amount: 600, bonusAmount: 0 },
+        { memberId: 'm2', category: 'Retail', pans: 1, amount: 600, bonusAmount: 0 },
+        { memberId: 'm1', category: 'sHNI', pans: 1, amount: 0, bonusAmount: 0 },
+      ],
+      panRows: [],
+      poolTotal: 1200,
+    });
+    env.win.DB = {
+      fmtINR,
+      initials: (n) => String(n || '').split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase(),
+      fmtDate: (d) => d || '—',
+      ipos,
+      members,
+      pans,
+      allotments,
+      pools,
+      settlements,
+      me: members[1],
+      ipo: (id) => ipos.find(x => x.id === id),
+      member: (id) => members.find(x => x.id === id),
+      pan: (id) => pans.find(x => x.id === id),
+      allotsOfIpo: (id) => allotments.filter(a => a.ipo === id),
+      allotsOfPan: (id) => allotments.filter(a => a.pan === id),
+      memberIpoBreakdown: (ipoId, memberId) => ({
+        ipo: ipos.find(x => x.id === ipoId),
+        ownApps: [{ panId: 'p2', holder: 'Venkat Self', pan: 'BBBBB2222B', category: 'Retail', lots: 1, status: 'not_allotted', shares: 0, gain: 0, poolShare: 0, bonus: 0, backedOut: 0 }],
+        backedSlices: [],
+      }),
+      mutations: {
+        markSettlementPaid: async () => {},
+        markPoolSettled: async () => {},
+      },
+    };
+
+    // SettlementLedger: exercises UpiPay (no inspectMember ReferenceError!), Copy plan, missing phone hint, search & bulk confirm modal
+    const settleTree = renderNode(React.createElement(SettlementLedger, { navigate: () => {}, id: 'ipo-listed' }));
+    const settleTxt = collectText(settleTree);
+    check('SettlementLedger renders UpiPay + Copy plan + missing phone hint + Search member without UpiPay ReferenceError',
+      /Pay via UPI/.test(settleTxt)
+      && /Copy plan/.test(settleTxt)
+      && /No phone — add in Members/.test(settleTxt)
+      && findNodes(settleTree, n => n.tag === 'input' && n.props['aria-label'] === 'Search member').length === 1,
+      settleTxt.slice(0, 400));
+
+    const markAllBtn = findNodes(settleTree, n => n.tag === 'button' && /Mark all paid \(2\)/.test(collectText(n)))[0];
+    check('SettlementLedger Mark all paid opens confirmation modal before bulk marking', !!markAllBtn);
+    markAllBtn.props.onClick();
+    const settleConfirmTree = renderNode(React.createElement(SettlementLedger, { navigate: () => {}, id: 'ipo-listed' }));
+    check('SettlementLedger bulk confirmation modal displays counts and Cancel/Confirm buttons',
+      /Mark all pending payouts paid\?/.test(collectText(settleConfirmTree)) && /Yes, mark all paid/.test(collectText(settleConfirmTree)));
+
+    // ProfitPooling: top shortcut + unique member count in confirmFinal + neutral total===0 MemberIpoModal
+    env.rt.reset();
+    const poolTree = renderNode(React.createElement(ProfitPooling, { navigate: () => {}, id: 'ipo-listed' }));
+    const topFinBtn = findNodes(poolTree, n => n.tag === 'button' && /Re-finalize ›|Finalize payouts ›/.test(collectText(n)))[0];
+    check('ProfitPooling renders top quick-action finalize/ledger shortcut', !!topFinBtn && /View ledger ›/.test(collectText(poolTree)));
+    topFinBtn.props.onClick();
+    const poolConfirmTree = renderNode(React.createElement(ProfitPooling, { navigate: () => {}, id: 'ipo-listed' }));
+    const poolConfirmTxt = collectText(poolConfirmTree);
+    check('ProfitPooling confirmFinal counts unique members (2 unique members across categories)',
+      /2\s+unique\s+member/.test(poolConfirmTxt), poolConfirmTxt.slice(-250));
+
+    env.rt.reset();
+    const zeroModalTree = renderNode(React.createElement(MemberIpoModal, { ipoId: 'ipo-listed', memberId: 'm2', onClose: () => {} }));
+    const totalProfitMatches = findNodes(zeroModalTree, n => n.tag === 'div' && /Total profit/.test(collectText(n)) && n.props.style && n.props.style.background);
+    const totalProfitCard = totalProfitMatches[totalProfitMatches.length - 1];
+    check('MemberIpoModal uses neutral background when total profit === 0',
+      totalProfitCard && totalProfitCard.props.style.background === 'var(--surface-2)',
+      totalProfitCard && totalProfitCard.props.style.background);
+
+    // AdminPanel -> Members: tab counts, 2-col grid, search, filter chips, Inactive badge, + Add UPI ID stopPropagation
+    env.rt.reset();
+    const adminTree = renderNode(React.createElement(AdminPanel, {}));
+    const memTabBtn = findNodes(adminTree, n => n.tag === 'button' && /Members \(3\)/.test(collectText(n)))[0];
+    check('AdminPanel displays item counts in IPO Master and Members tabs', !!memTabBtn && /IPO Master \(2\)/.test(collectText(adminTree)));
+    memTabBtn.props.onClick();
+    const adminMembersTree = renderNode(React.createElement(AdminPanel, {}));
+    const adminMembersTxt = collectText(adminMembersTree);
+    check('AdminPanel Members tab renders 2-col dash-charts-2 grid, search, Missing UPI (1), Inactive PANs (1), and Inactive badge',
+      findNodes(adminMembersTree, n => n.tag === 'div' && n.props.className === 'dash-charts-2').length === 1
+      && findNodes(adminMembersTree, n => n.tag === 'input' && n.props['aria-label'] === 'Search member or PAN').length === 1
+      && /Missing UPI \(1\)/.test(adminMembersTxt)
+      && /Inactive PANs \(1\)/.test(adminMembersTxt)
+      && /Inactive/.test(adminMembersTxt),
+      adminMembersTxt.slice(0, 400));
+
+    const addUpiBtn = findNodes(adminMembersTree, n => n.tag === 'button' && /\+ Add UPI ID/.test(collectText(n)))[0];
+    let stopped = false;
+    addUpiBtn.props.onClick({ stopPropagation() { stopped = true; } });
+    check('+ Add UPI ID stops propagation to avoid opening profile modal behind edit modal', stopped);
+
+    // IpoDetails: Closed IPO CTA button
+    env.rt.reset();
+    const ipoClosedTree = renderNode(React.createElement(IpoDetails, { id: 'ipo-closed', navigate: () => {} }));
+    check('IpoDetails renders Record allotments CTA for Closed IPOs', /Record allotments/.test(collectText(ipoClosedTree)));
+
+    // SettingsScreen: Unsaved changes indicator
+    env.rt.reset();
+    const settingsTree = renderNode(React.createElement(SettingsScreen, {}));
+    check('SettingsScreen initially has no Unsaved changes badge', !/Unsaved changes/.test(collectText(settingsTree)));
+    const firstInput = findNodes(settingsTree, n => n.tag === 'input')[0];
+    firstInput.props.onChange({ target: { value: '25' } });
+    const dirtySettingsTree = renderNode(React.createElement(SettingsScreen, {}));
+    check('SettingsScreen shows Unsaved changes badge after editing', /Unsaved changes/.test(collectText(dirtySettingsTree)));
+  }
+
   console.log('\n' + (failures ? failures + ' FAILURE(S)' : 'all member portal checks hold'));
   process.exit(failures ? 1 : 0);
 }

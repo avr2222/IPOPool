@@ -1003,6 +1003,36 @@ function AdminPanel() {
   const filteredIpoRows = ipoRows.filter(ip => IPO_FILTER_FN[ipoFilter](ip)
     && (!q || String(ip.name).toLowerCase().includes(q) || String(ip.short || '').toLowerCase().includes(q)));
   const showAwaiting = () => { setTab('IPO Master'); setIpoFilter('awaiting'); setIpoQuery(''); setIpoPage(0); };
+  const [memberQuery,  setMemberQuery]  = useState('');
+  const [memberFilter, setMemberFilter] = useState('all'); // 'all' | 'no-upi' | 'inactive-pan'
+  const [copiedPanId,  setCopiedPanId]  = useState(null);
+  const copyPan = (p) => {
+    try {
+      navigator.clipboard.writeText(p.pan);
+      setCopiedPanId(p.id);
+      setTimeout(() => setCopiedPanId(cur => cur === p.id ? null : cur), 1500);
+    } catch (e) {}
+  };
+  const memberSettleMap = {};
+  D.settlements.forEach(s => {
+    const entry = memberSettleMap[s.member] || (memberSettleMap[s.member] = { total: 0, pending: 0 });
+    entry.total += s.amount || 0;
+    if (s.status === 'Pending') entry.pending += s.amount || 0;
+  });
+  const missingUpiCount   = members.filter(m => !m.upiId).length;
+  const inactivePanCount  = members.filter(m => D.pans.some(p => p.member === m.id && p.status === 'Inactive')).length;
+  const mq = memberQuery.trim().toLowerCase();
+  const filteredMembers = members.filter(m => {
+    const mPans = D.pans.filter(p => p.member === m.id);
+    if (memberFilter === 'no-upi' && m.upiId) return false;
+    if (memberFilter === 'inactive-pan' && !mPans.some(p => p.status === 'Inactive')) return false;
+    if (!mq) return true;
+    return String(m.name || '').toLowerCase().includes(mq)
+      || String(m.email || '').toLowerCase().includes(mq)
+      || String(m.phone || '').toLowerCase().includes(mq)
+      || String(m.upiId || '').toLowerCase().includes(mq)
+      || mPans.some(p => String(p.pan || '').toLowerCase().includes(mq) || String(p.holder || '').toLowerCase().includes(mq));
+  });
   // Default (no active sort): newest-added IPO on top (created_at), falling back
   // to the most relevant date, then name — so the master list leads with new IPOs.
   const ipoSortKey = ip => ip.createdAt || ip.listDate || ip.allotDate || ip.close || ip.open || '';
@@ -1062,10 +1092,10 @@ function AdminPanel() {
       {/* KPIs */}
       <div className="kpi-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(4,1fr)', gap: 14 }}>
         {[
-          ['IPOs tracked',   ipos.length,              'calendar', 'neutral'],
-          ['Members',        members.length,            'groups',   'info'],
-          ['Total PANs',     D.pans.length,             'pan',      'brand'],
-          ['Awaiting results', awaitingCount,           'clock',    awaitingCount > 0 ? 'warn' : 'neutral', awaitingCount > 0 ? showAwaiting : undefined],
+          ['IPOs tracked',     ipos.length,    'calendar', 'neutral', () => { setTab('IPO Master'); setIpoFilter('all'); setIpoQuery(''); setIpoPage(0); }],
+          ['Members',          members.length, 'groups',   'info',    () => setTab('Members')],
+          ['Total PANs',       D.pans.length,  'pan',      'brand',   () => setTab('Members')],
+          ['Awaiting results', awaitingCount,  'clock',    awaitingCount > 0 ? 'warn' : 'neutral', awaitingCount > 0 ? showAwaiting : undefined],
         ].map(([l, v, ic, tone, onClick]) => (
           <KPICard key={l} icon={ic} label={onClick ? l + ' ›' : l} value={v} tone={tone} onClick={onClick} />
         ))}
@@ -1075,7 +1105,9 @@ function AdminPanel() {
         {/* Tabs */}
         <div style={{ padding: '12px 18px', borderBottom: '1px solid var(--border)', display: 'flex', gap: 4, overflowX: 'auto' }}>
           {tabs.map(t => (
-            <button key={t} onClick={() => setTab(t)} style={{ border: 'none', background: tab === t ? 'var(--brand-tint)' : 'transparent', color: tab === t ? 'var(--brand)' : 'var(--ink-2)', fontWeight: 700, fontSize: 13, padding: '8px 14px', borderRadius: 'var(--r-md)', whiteSpace: 'nowrap', cursor: 'pointer' }}>{t}</button>
+            <button key={t} onClick={() => setTab(t)} style={{ border: 'none', background: tab === t ? 'var(--brand-tint)' : 'transparent', color: tab === t ? 'var(--brand)' : 'var(--ink-2)', fontWeight: 700, fontSize: 13, padding: '8px 14px', borderRadius: 'var(--r-md)', whiteSpace: 'nowrap', cursor: 'pointer' }}>
+              {t === 'IPO Master' ? `IPO Master (${ipos.length})` : `Members (${members.length})`}
+            </button>
           ))}
         </div>
 
@@ -1243,36 +1275,75 @@ function AdminPanel() {
 
         {/* ── Members ── */}
         {tab === 'Members' && (
-          <div style={{ padding: 18, display: 'flex', flexDirection: 'column', gap: 18 }}>
+          <div style={{ padding: 18, display: 'flex', flexDirection: 'column', gap: 16 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
-              <div style={{ fontSize: 13.5, color: 'var(--ink-3)' }}>{members.length} member{members.length !== 1 ? 's' : ''} · {D.pans.length} PANs</div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', flex: 1, minWidth: 220 }}>
+                <input value={memberQuery} onChange={e => setMemberQuery(e.target.value)}
+                  placeholder="Search member or PAN…" aria-label="Search member or PAN"
+                  style={{ width: 220, maxWidth: '100%', padding: '7px 12px', borderRadius: 'var(--r-md)', border: '1px solid var(--border-strong)', background: 'var(--surface)', color: 'var(--ink)', fontSize: 13, outline: 'none' }} />
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  {[
+                    ['all', `All (${members.length})`],
+                    ['no-upi', `Missing UPI (${missingUpiCount})`],
+                    ['inactive-pan', `Inactive PANs (${inactivePanCount})`],
+                  ].map(([key, label]) => {
+                    const active = memberFilter === key;
+                    return (
+                      <button key={key} type="button" onClick={() => setMemberFilter(key)}
+                        style={{
+                          border: '1px solid', borderColor: active ? 'var(--brand)' : 'var(--border)',
+                          background: active ? 'var(--brand-tint)' : 'var(--surface)',
+                          color: active ? 'var(--brand)' : 'var(--ink-2)',
+                          fontSize: 12, fontWeight: 700, padding: '5px 11px', borderRadius: 999, cursor: 'pointer', whiteSpace: 'nowrap',
+                        }}>
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
               <Button variant="primary" size="sm" icon="plus" onClick={() => setShowAddMember(true)}>Add member</Button>
             </div>
             {members.length === 0 ? (
               <div style={{ textAlign: 'center', padding: '28px 0', color: 'var(--ink-3)', fontSize: 13 }}>No members yet.</div>
+            ) : filteredMembers.length === 0 ? (
+              <div style={{ textAlign: 'center', padding: '28px 0', color: 'var(--ink-3)', fontSize: 13 }}>
+                No members match {memberQuery ? `“${memberQuery}”` : 'this filter'}.
+              </div>
             ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                {members.map(m => {
+              <div className="dash-charts-2" style={{ display: 'grid', gap: 12, alignItems: 'start' }}>
+                {filteredMembers.map(m => {
                   const mPans = D.pans.filter(p => p.member === m.id);
                   const contact = m.email || m.phone || null;
+                  const ms = memberSettleMap[m.id];
                   return (
                     <Card key={m.id} pad={0} style={{ overflow: 'hidden' }}>
                       {/* Member header */}
-                      <div style={{ padding: '12px 16px', display: 'flex', alignItems: 'center', gap: 12, justifyContent: 'space-between' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 11, minWidth: 0, cursor: 'pointer' }} onClick={() => setProfileMember(m.id)} title="View profile">
+                      <div style={{ padding: '12px 16px', display: 'flex', alignItems: 'center', gap: 10, justifyContent: 'space-between' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 11, minWidth: 0, cursor: 'pointer', flex: 1 }} onClick={() => setProfileMember(m.id)} title="View profile">
                           <Avatar name={m.name} hue={m.avatarHue} size={40} you={m.you} />
                           <div style={{ minWidth: 0 }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                               <span style={{ fontSize: 14.5, fontWeight: 800, textDecoration: 'underline', textDecorationColor: 'transparent' }} onMouseEnter={e => e.currentTarget.style.textDecorationColor = 'var(--ink-3)'} onMouseLeave={e => e.currentTarget.style.textDecorationColor = 'transparent'}>{m.name}</span>
                               {m.you && <span style={{ fontSize: 10.5, color: 'var(--brand)', fontWeight: 700, background: 'var(--brand-tint)', padding: '2px 7px', borderRadius: 999 }}>You</span>}
                               <Badge tone={m.role === 'Admin' ? 'brand' : 'neutral'}>{m.role}</Badge>
+                              {ms && ms.total !== 0 && (
+                                <span className="num" style={{ fontSize: 11, fontWeight: 700, padding: '2px 7px', borderRadius: 999, background: ms.total > 0 ? 'var(--profit-soft)' : 'var(--loss-soft)', color: ms.total > 0 ? 'var(--profit)' : 'var(--loss)' }}>
+                                  {f(ms.total, { compact: true })}
+                                </span>
+                              )}
+                              {ms && ms.pending !== 0 && (
+                                <span className="num" style={{ fontSize: 11, fontWeight: 700, color: 'var(--warn)' }}>
+                                  · {f(ms.pending, { compact: true })} pending
+                                </span>
+                              )}
                             </div>
-                            <div style={{ fontSize: 12, color: 'var(--ink-3)', marginTop: 1 }}>
+                            <div style={{ fontSize: 12, color: 'var(--ink-3)', marginTop: 2, overflowWrap: 'anywhere' }}>
                               {contact && <span>{contact} · </span>}
                               <span style={{ fontWeight: 600 }}>{mPans.length} PAN{mPans.length !== 1 ? 's' : ''}</span>
                               {m.upiId
                                 ? <span> · <span className="num" style={{ color: 'var(--profit)', fontWeight: 600 }}>{m.upiId}</span></span>
-                                : <button onClick={() => openEditMember(m)} style={{ marginLeft: 6, border: 'none', background: 'none', color: 'var(--warn)', fontWeight: 700, fontSize: 11.5, cursor: 'pointer', padding: 0 }}>+ Add UPI ID</button>}
+                                : <button type="button" onClick={e => { e.stopPropagation(); openEditMember(m); }} style={{ marginLeft: 6, border: 'none', background: 'none', color: 'var(--warn)', fontWeight: 700, fontSize: 11.5, cursor: 'pointer', padding: 0 }}>+ Add UPI ID</button>}
                             </div>
                           </div>
                         </div>
@@ -1288,20 +1359,24 @@ function AdminPanel() {
                         <div style={{ borderTop: '1px solid var(--border)' }}>
                           {mPans.map((p, pi) => (
                             <div key={p.id} style={{
-                              display: 'flex', alignItems: 'center', gap: 10, padding: '9px 16px 9px 52px',
+                              display: 'flex', alignItems: 'center', gap: 8, padding: '9px 14px 9px 18px',
                               borderTop: pi === 0 ? 'none' : '1px solid var(--border)',
                               background: p.status === 'Inactive' ? 'var(--surface-2)' : 'transparent',
                             }}>
                               {/* Name + relation */}
-                              <div style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 7, cursor: 'pointer' }} onClick={() => setProfileMember(m.id)} title="View profile">
+                              <div style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', cursor: 'pointer' }} onClick={() => setProfileMember(m.id)} title="View profile">
                                 <span style={{ fontSize: 13, fontWeight: 700, color: p.status === 'Inactive' ? 'var(--ink-3)' : 'var(--ink)' }}>{p.holder}</span>
                                 <Badge tone={{ Self: 'brand', Spouse: 'info', Friend: 'neutral' }[p.relation] || 'neutral'}>{p.relation || 'Self'}</Badge>
+                                {p.status === 'Inactive' && <Badge tone="warn">Inactive</Badge>}
                                 {p.lotOptOut && <Badge tone="warn">Equal (SME)</Badge>}
                                 {p.bank && <span style={{ fontSize: 11.5, color: 'var(--ink-3)', background: 'var(--surface-2)', padding: '1px 7px', borderRadius: 6 }}>{p.bank}</span>}
                               </div>
-                              {/* PAN number */}
-                              <span className="num" style={{ fontSize: 12.5, color: 'var(--ink-2)', letterSpacing: '.06em', fontWeight: 700 }}>{p.pan}</span>
-                              {/* Status dot only */}
+                              {/* PAN number (click to copy) */}
+                              <button type="button" onClick={e => { e.stopPropagation(); copyPan(p); }} title="Copy PAN"
+                                style={{ border: 'none', background: 'none', padding: '2px 4px', borderRadius: 5, cursor: 'pointer', fontSize: 12.5, color: copiedPanId === p.id ? 'var(--profit)' : 'var(--ink-2)', letterSpacing: '.06em', fontWeight: 700 }}
+                                className="num">
+                                {copiedPanId === p.id ? '✓ Copied' : p.pan}
+                              </button>
                               <StatusDot tone={p.status === 'Active' ? 'profit' : 'warn'} />
                               <IconButton name="edit" size={26} tip="Edit PAN" onClick={() => openEditPan(p)} />
                             </div>
@@ -1311,7 +1386,7 @@ function AdminPanel() {
 
                       {/* No PANs nudge */}
                       {mPans.length === 0 && (
-                        <div style={{ padding: '8px 16px 10px 52px', borderTop: '1px solid var(--border)', fontSize: 12, color: 'var(--ink-3)', display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <div style={{ padding: '8px 16px 10px 18px', borderTop: '1px solid var(--border)', fontSize: 12, color: 'var(--ink-3)', display: 'flex', alignItems: 'center', gap: 8 }}>
                           No PAN accounts yet
                           <Button variant="ghost" size="sm" onClick={() => { setShowAddPan(m.id); setPanForm({ pan: '', holderName: '', relation: 'Self', bank: '' }); }}>+ Add PAN</Button>
                         </div>

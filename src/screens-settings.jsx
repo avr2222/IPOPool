@@ -15,6 +15,11 @@ function SettingsScreen() {
   const [saved,      setSaved]      = useState(false);
   const [saving,     setSaving]     = useState(false);
   const [saveErr,    setSaveErr]    = useState('');
+  const dirty = stcg !== window.poolSetting('stcg')
+    || brokerage !== window.poolSetting('brokerage')
+    || bonusRate !== window.poolSetting('allotBonus')
+    || idleRate !== window.poolSetting('idleRate')
+    || holidays.trim() !== window.extraHolidaysText().trim();
 
   // Repairs settlement_pans (migration 011's per-PAN settlement breakdown)
   // for any IPO finalized before that table existed -- those pools have real
@@ -257,6 +262,7 @@ function SettingsScreen() {
         <button onClick={() => { setStcg(20); setBrokerage(0); setBonusRate(0); setIdleRate(2.5); }} style={{ background: 'none', border: 'none', color: 'var(--ink-3)', fontWeight: 600, fontSize: 12.5, cursor: 'pointer', padding: 0, textDecoration: 'underline' }}>
           Reset to defaults (20% STCG, ₹0 brokerage, 0% bonus, 2.5% idle rate)
         </button>
+        {dirty && !saved && <Badge tone="warn">Unsaved changes</Badge>}
         {saved && <span style={{ fontSize: 13, color: 'var(--profit)', fontWeight: 600 }}>Saved for every device. Finalized IPOs keep the rates they were finalized with.</span>}
         {saveErr && <span style={{ fontSize: 13, color: 'var(--warn)', fontWeight: 600 }}>{saveErr}</span>}
       </div>

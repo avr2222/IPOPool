@@ -27,6 +27,7 @@ function IpoDetails({ id, navigate }) {
     { key: 'gain',     label: 'Listing gain', align: 'right', get: a => a.gain || 0, defDir: 'desc' },
   ];
   const [applicantSort, onApplicantSort] = useSortState(null);
+  const [inspectMember, setInspectMember] = useState(null);
   const allots = sortRows(allotsBase, applicantSort, applicantCols);
   const pool = D.pools.find(p => p.ipo === id);
   // Same shared math the dashboard, profit pool and ledger use, so every screen
@@ -79,6 +80,7 @@ function IpoDetails({ id, navigate }) {
           </div>
           <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
             {ipo.status === 'Open' && <Button variant="primary" icon="check" onClick={() => navigate('admin')}>Track applicants</Button>}
+            {ipo.status === 'Closed' && <Button variant="primary" icon="allot" onClick={() => navigate('admin')}>Record allotments</Button>}
             {ipo.status === 'Listed' && <Button variant="primary" icon="trend" onClick={() => navigate('pooling', { id })}>View profit pool</Button>}
             <IconButton name="download" tip="Export applicants CSV" onClick={exportCSV} />
           </div>
@@ -159,7 +161,10 @@ function IpoDetails({ id, navigate }) {
                 const mem     = pan ? D.member(pan.member) : null;
                 const catMeta = (window.CAT_META || {})[a.category] || { label: a.category || '—', tone: 'neutral' };
                 return (
-                  <tr key={i} style={{ borderTop: '1px solid var(--border)' }}>
+                  <tr key={i}
+                    onClick={() => mem && window.MemberIpoModal && setInspectMember({ memberId: mem.id, category: a.category })}
+                    title={mem ? 'View PAN & funding breakdown' : undefined}
+                    style={{ borderTop: '1px solid var(--border)', cursor: mem ? 'pointer' : 'default' }}>
                     <td style={{ padding: '13px 20px' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                         <Avatar name={pan?.holder || '?'} hue={mem?.avatarHue ?? (i * 47 % 360)} size={32} />
@@ -185,6 +190,14 @@ function IpoDetails({ id, navigate }) {
           </table>
         </div>
       </Card>
+
+      {inspectMember && window.MemberIpoModal && (
+        <window.MemberIpoModal
+          ipoId={id}
+          memberId={inspectMember.memberId}
+          category={inspectMember.category}
+          onClose={() => setInspectMember(null)} />
+      )}
     </div>
   );
 }
