@@ -22,10 +22,19 @@ function loadScriptOnce(src) {
 window.loadScriptOnce = loadScriptOnce;
 
 function useTweaksLocal(defaults) {
-  const [values, setValues] = useState(defaults);
+  const [values, setValues] = useState(() => {
+    try {
+      const savedDark = localStorage.getItem('ipopool_dark');
+      if (savedDark === '1' || savedDark === '0') return { ...defaults, dark: savedDark === '1' };
+    } catch (e) {}
+    return defaults;
+  });
   const setTweak = useCallback((keyOrEdits, val) => {
     const edits = typeof keyOrEdits === 'object' && keyOrEdits !== null ? keyOrEdits : { [keyOrEdits]: val };
     setValues(prev => ({ ...prev, ...edits }));
+    if (Object.prototype.hasOwnProperty.call(edits, 'dark')) {
+      try { localStorage.setItem('ipopool_dark', edits.dark ? '1' : '0'); } catch (e) {}
+    }
     window.parent.postMessage({ type: '__edit_mode_set_keys', edits }, '*');
     window.dispatchEvent(new CustomEvent('tweakchange', { detail: edits }));
   }, []);
@@ -264,7 +273,7 @@ function App() {
   const [route, setRoute] = useState('dashboard');
   const [params, setParams] = useState({});
   const [dataVersion, setDataVersion] = useState(0);  // bumps when data changes externally or via SWR
-  const [memberApplyIpo] = useState(parseApplyLink);  // non-null when opened via the shared apply link
+  const [memberApplyIpo, setMemberApplyIpo] = useState(parseApplyLink);  // non-null when opened via the shared apply link
   const [memberHome, setMemberHome] = useState(isMemberHome);    // true at #/me — member profits, no IPO
   const [memberReady, setMemberReady] = useState(() => !!window.MemberPortal);
   const [adminReady,  setAdminReady]  = useState(() => !!window.Dashboard);
@@ -287,6 +296,23 @@ function App() {
     return () => window.removeEventListener('message', onMsg);
   }, []);
 
+  // Keep member hash routes (#/me, #/apply/<id>, #/) in sync with Back/Forward.
+  useEffectA(() => {
+    const onHash = () => {
+      const applyId = parseApplyLink();
+      const home    = isMemberHome();
+      setMemberApplyIpo(applyId);
+      setMemberHome(home);
+      if (applyId || home) {
+        loadScriptOnce('build/member.js')
+          .then(() => setMemberReady(true))
+          .catch(e => { console.error(e); setDbError(e.message || 'Failed to load portal.'); });
+      }
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+
   // Load the route-appropriate bundle and check existing session on mount.
   useEffectA(() => {
     if (memberApplyIpo || memberHome) {
@@ -300,6 +326,8 @@ function App() {
     loadScriptOnce('build/admin.js')
       .then(() => setAdminReady(true))
       .catch(e => { console.error(e); setDbError(e.message || 'Failed to load app.'); });
+
+    if (authed && dbReady) { setBooting(false); return; }
 
     window.sb.auth.getSession().then(async ({ data: { session } }) => {
       if (session) {
@@ -334,7 +362,7 @@ function App() {
       }
     });
     return () => subscription.unsubscribe();
-  }, []);
+  }, [memberApplyIpo, memberHome]);
 
   // Live sync: when another device changes any table, debounce-reload the DB
   // and trigger an in-place re-render (without remounting the active screen).
@@ -458,8 +486,14 @@ function App() {
 
   // Shared member apply link (#/apply/<ipoId>) or #/me: render the anonymous
   // member portal once the member bundle has loaded.
-  if (memberApplyIpo) return (memberReady && window.MemberPortal) ? <MemberPortal ipoId={memberApplyIpo} /> : <LoadingScreen />;
-  if (memberHome)     return (memberReady && window.MemberPortal) ? <MemberPortal ipoId={null} /> : <LoadingScreen />;
+  const toggleMemberDark = () => setTweak('dark', !t.dark);
+  const switchToAdmin = () => {
+    window.location.hash = '';
+    setMemberApplyIpo(null);
+    setMemberHome(false);
+  };
+  if (memberApplyIpo) return (memberReady && window.MemberPortal) ? <MemberPortal ipoId={memberApplyIpo} dark={t.dark} onToggleDark={toggleMemberDark} onSwitchToAdmin={switchToAdmin} /> : <LoadingScreen />;
+  if (memberHome)     return (memberReady && window.MemberPortal) ? <MemberPortal ipoId={null} dark={t.dark} onToggleDark={toggleMemberDark} onSwitchToAdmin={switchToAdmin} /> : <LoadingScreen />;
 
   if (booting)           return <LoadingScreen />;
   if (authed && dbError) return <ErrorScreen message={dbError} retrying={retrying} onRetry={retryLoad} onLogout={() => { setDbError(null); navigate('logout'); }} />;

@@ -1,0 +1,431 @@
+// Runtime unit + render tests for MemberAPI (src/db.js) and #/me portal
+// (build/core.js + build/member.js). Zero external dependencies.
+// Run with: node test/member.test.js
+const fs = require('fs');
+const vm = require('vm');
+const path = require('path');
+
+let failures = 0;
+function check(name, cond, detail) {
+  if (cond) { console.log('  PASS  ' + name); }
+  else { failures++; console.log('  FAIL  ' + name + (detail ? '\n        ' + detail : '')); }
+}
+function section(s) { console.log('\n' + s); }
+
+// Tiny synchronous React + hooks test runtime so we actually execute the
+// precompiled JSX components in build/core.js and build/member.js.
+function makeTestReact() {
+  const states = new Map();
+  let curCompKey = null;
+  let hookIdx = 0;
+  const effects = [];
+
+  function withComp(key, fn) {
+    const prevKey = curCompKey;
+    const prevIdx = hookIdx;
+    curCompKey = key;
+    hookIdx = 0;
+    try { return fn(); }
+    finally { curCompKey = prevKey; hookIdx = prevIdx; }
+  }
+  function getSlots() {
+    if (!states.has(curCompKey)) states.set(curCompKey, []);
+    return states.get(curCompKey);
+  }
+  const React = {
+    Fragment: Symbol('Fragment'),
+    Component: class Component { constructor(p) { this.props = p; } },
+    createElement(type, props, ...children) {
+      return { type, props: { ...(props || {}), children: children.flat(Infinity).filter(c => c !== null && c !== undefined && c !== false && c !== true) } };
+    },
+    useState(init) {
+      const idx = hookIdx++;
+      const slots = getSlots();
+      if (!(idx in slots)) slots[idx] = typeof init === 'function' ? init() : init;
+      const key = curCompKey;
+      const setter = (v) => {
+        const s = states.get(key);
+        s[idx] = typeof v === 'function' ? v(s[idx]) : v;
+      };
+      return [slots[idx], setter];
+    },
+    useRef(init) {
+      const idx = hookIdx++;
+      const slots = getSlots();
+      if (!(idx in slots)) slots[idx] = { current: init };
+      return slots[idx];
+    },
+    useMemo(fn, deps) {
+      const idx = hookIdx++;
+      const slots = getSlots();
+      const prev = slots[idx];
+      if (!prev || !deps || deps.some((d, i) => d !== prev.deps[i])) {
+        slots[idx] = { val: fn(), deps: deps || [] };
+      }
+      return slots[idx].val;
+    },
+    useCallback(fn) { return fn; },
+    useEffect(fn, deps) {
+      const idx = hookIdx++;
+      const slots = getSlots();
+      const prev = slots[idx];
+      const changed = !prev || !deps || deps.some((d, i) => d !== prev.deps[i]);
+      if (changed) {
+        slots[idx] = { deps: deps || null };
+        effects.push({ fn });
+      }
+    },
+    useId() { return 'id-' + (hookIdx++); },
+  };
+  function renderNode(el, pathKey = 'root') {
+    if (el === null || el === undefined || typeof el === 'boolean') return null;
+    if (typeof el === 'string' || typeof el === 'number') return String(el);
+    if (Array.isArray(el)) return el.map((c, i) => renderNode(c, pathKey + '.' + i)).filter(x => x !== null);
+    if (typeof el === 'object' && el.type === React.Fragment) {
+      return renderNode(el.props.children, pathKey + '.frag');
+    }
+    if (typeof el === 'object' && typeof el.type === 'function') {
+      const key = (el.props && el.props.key != null ? pathKey + '#' + el.props.key : pathKey) + ':' + (el.type.name || 'fn');
+      const out = withComp(key, () => el.type(el.props));
+      return renderNode(out, key);
+    }
+    if (typeof el === 'object' && typeof el.type === 'string') {
+      return {
+        tag: el.type,
+        props: el.props || {},
+        children: renderNode((el.props && el.props.children) || [], pathKey + '/' + el.type),
+      };
+    }
+    return null;
+  }
+  function collectText(tree) {
+    if (!tree) return '';
+    if (typeof tree === 'string') return tree;
+    if (Array.isArray(tree)) return tree.map(collectText).join(' ');
+    return collectText(tree.children);
+  }
+  function findNodes(tree, pred, acc = []) {
+    if (!tree || typeof tree === 'string') return acc;
+    if (Array.isArray(tree)) { tree.forEach(n => findNodes(n, pred, acc)); return acc; }
+    if (pred(tree)) acc.push(tree);
+    findNodes(tree.children, pred, acc);
+    return acc;
+  }
+  async function flushEffects() {
+    while (effects.length) {
+      const list = effects.splice(0, effects.length);
+      for (const ef of list) {
+        try { ef.fn(); } catch (e) {}
+      }
+      await new Promise(r => setTimeout(r, 15));
+    }
+  }
+  function reset() { states.clear(); effects.length = 0; }
+  return { React, renderNode, collectText, findNodes, reset, effects, flushEffects };
+}
+
+function createStorage() {
+  const m = new Map();
+  return {
+    getItem: (k) => (m.has(k) ? m.get(k) : null),
+    setItem: (k, v) => m.set(k, String(v)),
+    removeItem: (k) => m.delete(k),
+    _map: m,
+  };
+}
+
+function makeEnv(hash = '#/me') {
+  const rt = makeTestReact();
+  const ls = createStorage();
+  const ss = createStorage();
+  const rpcCalls = [];
+  let rpcHandler = async () => ({ data: null, error: null });
+
+  const listeners = {};
+  const attrs = {};
+  const win = {
+    localStorage: ls,
+    sessionStorage: ss,
+    location: { hash, origin: 'https://example.test', pathname: '/', search: '', reload() {} },
+    navigator: { userAgent: 'Mozilla/5.0 Chrome/130' },
+    matchMedia: () => ({ matches: false }),
+    parent: { postMessage() {} },
+    dispatchEvent() {},
+    addEventListener(e, fn) { (listeners[e] = listeners[e] || []).push(fn); },
+    removeEventListener(e, fn) { listeners[e] = (listeners[e] || []).filter(f => f !== fn); },
+    CustomEvent: function CustomEvent(t, d) { this.type = t; this.detail = d && d.detail; },
+    sb: {
+      auth: {
+        getSession: async () => ({ data: { session: null } }),
+        onAuthStateChange: () => ({ data: { subscription: { unsubscribe() {} } } }),
+      },
+      rpc: async (name, args) => {
+        rpcCalls.push({ name, args });
+        return rpcHandler(name, args);
+      },
+      from: () => ({ select: () => Promise.resolve({ data: [], error: null }) }),
+    },
+  };
+  const doc = {
+    documentElement: {
+      setAttribute: (k, v) => { attrs[k] = v; },
+      style: { setProperty() {}, removeProperty() {} },
+    },
+    head: { appendChild() {} },
+    body: {},
+    querySelector: () => null,
+    getElementById: () => ({}),
+    createElement: () => ({ dataset: {}, style: {} }),
+    addEventListener() {},
+  };
+
+  const sandbox = Object.assign(win, {
+    localStorage: ls,
+    sessionStorage: ss,
+    document: doc,
+    location: win.location,
+    navigator: win.navigator,
+    console,
+    setTimeout,
+    clearTimeout,
+    React: rt.React,
+    ReactDOM: { createRoot: () => ({ render() {} }) },
+    useState: rt.React.useState,
+    useEffect: rt.React.useEffect,
+    useRef: rt.React.useRef,
+    useMemo: rt.React.useMemo,
+    useCallback: rt.React.useCallback,
+    useId: rt.React.useId,
+  });
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+
+  const rootDir = path.join(__dirname, '..');
+  vm.runInContext(fs.readFileSync(path.join(rootDir, 'src', 'db.js'), 'utf8'), sandbox, { filename: 'src/db.js' });
+  vm.runInContext(fs.readFileSync(path.join(rootDir, 'build', 'core.js'), 'utf8'), sandbox, { filename: 'build/core.js' });
+  vm.runInContext(fs.readFileSync(path.join(rootDir, 'build', 'member.js'), 'utf8'), sandbox, { filename: 'build/member.js' });
+
+  return {
+    win, rt, ls, ss, doc, attrs, rpcCalls,
+    setRpcHandler(fn) { rpcHandler = fn; },
+  };
+}
+
+async function run() {
+  // ── 1. MemberAPI RPC wrappers & guards ────────────────────────────────────
+  section('MemberAPI wrappers, guards & error handling');
+  {
+    const env = makeEnv('#/me');
+    const api = env.win.MemberAPI;
+    const tokAuth = { token: 't'.repeat(40), memberId: 'm1', isHead: true, pans: [{ id: 'p1', holder: 'A', relation: 'Self', pan_masked: 'ABCxxxxxxF' }] };
+
+    // Pre-PIN legacy auth rejected cleanly by security endpoints
+    let legacyErr = '';
+    try { await api.changePin({ loginPan: 'ABCDE1234F' }, '1234', '5678'); } catch (e) { legacyErr = e.message; }
+    check('changePin rejects session without token', /PIN/i.test(legacyErr), legacyErr);
+
+    // Missing migration 033 (PGRST202) returns helpful message
+    env.setRpcHandler(async () => ({ data: null, error: { code: 'PGRST202', message: 'Could not find the function' } }));
+    let missingErr = '';
+    try { await api.updateUpi(tokAuth, 'rao@okicici'); } catch (e) { missingErr = e.message; }
+    check('updateUpi surfaces migration 033 hint on PGRST202', /033/.test(missingErr), missingErr);
+
+    // MEMBER_SESSION_INVALID fires onSessionExpired callback
+    let expiredFired = false;
+    api.onSessionExpired = () => { expiredFired = true; };
+    env.setRpcHandler(async () => ({ data: null, error: { message: 'MEMBER_SESSION_INVALID' } }));
+    let expErr = null;
+    try { await api.logoutAll(tokAuth, true); } catch (e) { expErr = e; }
+    check('MEMBER_SESSION_INVALID triggers onSessionExpired and marks error', expiredFired && expErr && expErr.sessionExpired);
+
+    // Valid calls pass expected RPC names and arguments
+    env.rpcCalls.length = 0;
+    env.setRpcHandler(async (name) => {
+      if (name === 'member_change_pin_t') return { data: { status: 'ok' }, error: null };
+      if (name === 'member_update_upi_t') return { data: { ok: true, upi_id: 'rao@okicici' }, error: null };
+      if (name === 'member_logout_all_t') return { data: { ok: true, revoked: 2 }, error: null };
+      return { data: null, error: null };
+    });
+    const rPin = await api.changePin(tokAuth, '1234', '4321');
+    const rUpi = await api.updateUpi(tokAuth, 'rao@okicici');
+    const rLog = await api.logoutAll(tokAuth, true);
+    check('changePin/updateUpi/logoutAll invoke expected *_t RPCs',
+      rPin.status === 'ok' && rUpi.upi_id === 'rao@okicici' && rLog.revoked === 2
+      && env.rpcCalls[0].name === 'member_change_pin_t'
+      && env.rpcCalls[1].name === 'member_update_upi_t'
+      && env.rpcCalls[2].name === 'member_logout_all_t');
+  }
+
+  // ── 2. MemberSummary render states (loading, SWR cache, Open IPOs, payouts, filters)
+  section('MemberSummary render paths & interactions');
+  {
+    const env = makeEnv('#/me');
+    const { MemberPortal, MemberSummary } = env.win;
+    const { React, renderNode, collectText, findNodes } = env.rt;
+    const session = {
+      key: 'tok123', token: 'tok123', memberId: 'm1', name: 'Rao Family',
+      holder: 'Venkat', isHead: true,
+      pans: [
+        { id: 'p1', holder: 'Venkat', relation: 'Self', pan_masked: 'ABCxxxxxxF' },
+        { id: 'p2', holder: 'Spouse', relation: 'Spouse', pan_masked: 'DEFxxxxxxG' },
+      ],
+    };
+
+    // Uncached loading state
+    const loadingTree = renderNode(React.createElement(MemberSummary, { session, refreshNonce: 0 }));
+    check('MemberSummary renders loading state when no cache exists',
+      /Loading your profits/.test(collectText(loadingTree)));
+
+    // Populate SWR cache -> renders immediately without loading blocker
+    env.rt.reset();
+    const sampleData = {
+      name: 'Rao Family',
+      login_holder: 'Venkat',
+      scope: 'family',
+      is_head: true,
+      upi_id: 'venkat@okicici',
+      pans_applied: 10,
+      allotments: 3,
+      ipos_applied: 6,
+      paid_profit: 12000,
+      pending_profit: 4500,
+      total_profit: 16500,
+      total_bonus: 500,
+      rank: 2,
+      total_members: 8,
+      cashflows: [],
+      open_ipos: [
+        { id: 'open1', name: 'Acme Tech IPO', short: 'Acme', type: 'Mainboard', status: 'Open', band_low: 100, band_high: 105, close_date: '2026-12-20', can_apply: true, my_applied: 1, total_pans: 2 },
+        { id: 'up1', name: 'Beta Fin Ltd', short: 'Beta', type: 'SME', status: 'Upcoming', open_date: '2026-12-22', can_apply: false, my_applied: 0, total_pans: 2 },
+      ],
+      payouts: [
+        { id: 's1', ipo_id: 'i1', short: 'Alpha', name: 'Alpha', type: 'Mainboard', category: 'Retail', amount: 4500, bonus: 0, status: 'pending', paid_date: null },
+        { id: 's2', ipo_id: 'i2', short: 'Gamma', name: 'Gamma', type: 'SME', category: 'Retail', amount: 12000, bonus: 500, status: 'paid', paid_date: '2026-11-10' },
+      ],
+      ipos: [
+        { ipo_id: 'i1', name: 'Alpha Industries', short: 'Alpha', type: 'Mainboard', applied: 2, allotted: 1, profit: 4500, settle_status: 'pending' },
+        { ipo_id: 'i2', name: 'Gamma SME', short: 'Gamma', type: 'SME', applied: 2, allotted: 1, profit: 12000, settle_status: 'paid' },
+        { ipo_id: 'i3', name: 'Delta Motors', short: 'Delta', type: 'Mainboard', applied: 2, allotted: 0, profit: 0, settle_status: '-' },
+        { ipo_id: 'i4', name: 'Epsilon Labs', short: 'Epsilon', type: 'Mainboard', applied: 2, allotted: 1, profit: 0, settle_status: 'awaiting' },
+        { ipo_id: 'i5', name: 'Zeta Power', short: 'Zeta', type: 'Mainboard', applied: 1, allotted: 0, profit: 0, settle_status: '-' },
+        { ipo_id: 'i6', name: 'Eta Infra', short: 'Eta', type: 'Mainboard', applied: 1, allotted: 0, profit: 0, settle_status: '-' },
+      ],
+      pans: [
+        { pan_id: 'p1', holder: 'Venkat', relation: 'Self', pool_share: 8000, bonus: 0, total: 8000 },
+        { pan_id: 'p2', holder: 'Spouse', relation: 'Spouse', pool_share: 8000, bonus: 500, total: 8500 },
+      ],
+    };
+    const cacheKey = 'ipopool_member_summary_v1_' + session.memberId + '_head';
+    env.ls.setItem(cacheKey, JSON.stringify(sampleData));
+
+    let openedApply = null;
+    const summaryTree = renderNode(React.createElement(MemberSummary, {
+      session,
+      refreshNonce: 0,
+      onOpenApply: (oi) => { openedApply = oi; },
+      onOpenAccount: () => {},
+      onRefresh: () => {},
+    }));
+    const txt = collectText(summaryTree);
+    check('SWR cached view renders Open & Upcoming IPOs, Pending payout, Received till date, and Settlement payouts',
+      /Open & Upcoming IPOs/.test(txt)
+      && /Acme Tech IPO/.test(txt)
+      && /Pending payout:/.test(txt)
+      && /venkat@okicici/.test(txt)
+      && /Received till date/.test(txt)
+      && /Settlement payouts/.test(txt)
+      && /Individual profit/.test(txt),
+      txt.slice(0, 400));
+
+    // Clicking Open IPO row triggers onOpenApply with open1
+    const applyRow = findNodes(summaryTree, n => n.tag === 'div' && typeof n.props.onClick === 'function' && /Acme Tech IPO/.test(collectText(n)))[0];
+    if (applyRow) applyRow.props.onClick();
+    check('Clicking Open IPO row invokes onOpenApply', openedApply && openedApply.id === 'open1');
+
+    // Filter chips appear for >5 IPOs and filter table rows accurately
+    const searchInputs = findNodes(summaryTree, n => n.tag === 'input' && n.props['aria-label'] === 'Search IPOs');
+    const pendingFilterBtns = findNodes(summaryTree, n => n.tag === 'button' && collectText(n).trim() === 'Pending payout');
+    check('Search input and status filter chips render when >5 IPOs exist',
+      searchInputs.length === 1 && pendingFilterBtns.length === 1);
+    pendingFilterBtns[0].props.onClick();
+    const filteredTree = renderNode(React.createElement(MemberSummary, { session, refreshNonce: 0 }));
+    const tbody = findNodes(filteredTree, n => n.tag === 'tbody')[0];
+    const tbodyTxt = collectText(tbody);
+    check('Pending payout filter narrows IPO table to pending rows only',
+      /Alpha/.test(tbodyTxt) && !/Gamma/.test(tbodyTxt), tbodyTxt);
+
+    // MemberPortal logged-in header exposes Theme toggle, Refresh, Account, Log out
+    env.rt.reset();
+    env.ls.setItem('ipopool_member', JSON.stringify(session));
+    const portalTree = renderNode(React.createElement(MemberPortal, {
+      ipoId: null, dark: false, onToggleDark: () => {}, onSwitchToAdmin: () => {},
+    }));
+    const pTxt = collectText(portalTree);
+    // Clicking Account opens MemberAccountModal with PANs, UPI editor, Change PIN & Sign-out controls
+    const acctBtn = findNodes(portalTree, n => n.tag === 'button' && /Account/.test(collectText(n)))[0];
+    check('Account button exists in MemberPortal header', !!acctBtn);
+    acctBtn.props.onClick();
+    const portalWithAcct = renderNode(React.createElement(MemberPortal, {
+      ipoId: null, dark: false, onToggleDark: () => {}, onSwitchToAdmin: () => {},
+    }));
+    const acctTxt = collectText(portalWithAcct);
+    check('MemberAccountModal renders Account & Security, PANs, Payout UPI ID, Change PIN, and Signed-in devices',
+      /Account & Security/.test(acctTxt)
+      && /ABCxxxxxxF/.test(acctTxt)
+      && /Payout UPI ID/.test(acctTxt)
+      && /Change PIN/.test(acctTxt)
+      && /Signed-in devices/.test(acctTxt),
+      acctTxt.slice(0, 400));
+
+    // Clicking Apply on Open IPO inside MemberPortal switches to MemberApply view with Back button
+    env.setRpcHandler(async (name) => {
+      if (name === 'my_ipo_applications_t') return { data: [{ pan_id: 'p1', category: 'Retail', lots: 1, allot_status: 'pending' }], error: null };
+      if (name === 'ipo_applicants_t') return { data: [], error: null };
+      if (name === 'member_summary_t') return { data: sampleData, error: null };
+      return { data: null, error: null };
+    });
+    env.rt.reset();
+    const portalTree2 = renderNode(React.createElement(MemberPortal, {
+      ipoId: null, dark: false, onToggleDark: () => {}, onSwitchToAdmin: () => {},
+    }));
+    await env.rt.flushEffects();
+    const openRowInPortal = findNodes(portalTree2, n => n.tag === 'div' && typeof n.props.onClick === 'function' && /Acme Tech IPO/.test(collectText(n)))[0];
+    openRowInPortal.props.onClick();
+    renderNode(React.createElement(MemberPortal, {
+      ipoId: null, dark: false, onToggleDark: () => {}, onSwitchToAdmin: () => {},
+    }));
+    await env.rt.flushEffects();
+    const portalInApply = renderNode(React.createElement(MemberPortal, {
+      ipoId: null, dark: false, onToggleDark: () => {}, onSwitchToAdmin: () => {},
+    }));
+    const applyTxt = collectText(portalInApply);
+    check('Clicking Open IPO inside #/me opens inline MemberApply with Back to My profits & loaded form',
+      /Back to My profits/.test(applyTxt) && /Acme Tech IPO/.test(applyTxt) && /Update application/.test(applyTxt),
+      applyTxt.slice(0, 300));
+  }
+
+  // ── 3. MemberPortal login screen & Account modal ──────────────────────────
+  section('MemberPortal login UX & MemberAccountModal');
+  {
+    const env = makeEnv('#/me');
+    env.ls.setItem('ipopool_member_last_pan', 'ABCDE1234F');
+    const { MemberPortal } = env.win;
+    const { React, renderNode, collectText, findNodes } = env.rt;
+
+    let switched = false;
+    const loginTree = renderNode(React.createElement(MemberPortal, {
+      ipoId: null, dark: false, onToggleDark: () => {}, onSwitchToAdmin: () => { switched = true; },
+    }));
+    const panInput = findNodes(loginTree, n => n.tag === 'input' && n.props['aria-label'] === 'PAN number')[0];
+    check('MemberLogin pre-fills remembered PAN from localStorage', panInput && panInput.props.value === 'ABCDE1234F');
+    const adminBtn = findNodes(loginTree, n => n.tag === 'button' && /Are you the pool admin/.test(collectText(n)))[0];
+    if (adminBtn) adminBtn.props.onClick();
+    check('MemberLogin admin sign-in link calls onSwitchToAdmin', switched);
+  }
+
+  console.log('\n' + (failures ? failures + ' FAILURE(S)' : 'all member portal checks hold'));
+  process.exit(failures ? 1 : 0);
+}
+
+run().catch(e => { console.error(e); process.exit(1); });

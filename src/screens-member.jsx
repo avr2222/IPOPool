@@ -7,6 +7,32 @@
 
 const MEMBER_CATS = ['Retail', 'sHNI', 'bHNI'];
 const MEMBER_SESSION_KEY = 'ipopool_member';
+const MEMBER_SUMMARY_CACHE_PREFIX = 'ipopool_member_summary_v1_';
+const MEMBER_LAST_PAN_KEY = 'ipopool_member_last_pan';
+const MEMBER_A2HS_DISMISSED_KEY = 'ipopool_a2hs_dismissed';
+
+function memberSummaryCacheKey(session) {
+  if (!session || !session.memberId) return null;
+  const scope = session.isHead
+    ? 'head'
+    : ((session.pans && session.pans[0] && session.pans[0].id) || 'pan');
+  return MEMBER_SUMMARY_CACHE_PREFIX + session.memberId + '_' + scope;
+}
+
+function clearMemberSummaryCaches() {
+  try {
+    Object.keys(localStorage).forEach(k => {
+      if (k.indexOf(MEMBER_SUMMARY_CACHE_PREFIX) === 0) localStorage.removeItem(k);
+    });
+  } catch (e) {}
+}
+
+function fmtShortDate(d) {
+  if (!d) return '';
+  try {
+    return new Date(d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+  } catch (e) { return String(d); }
+}
 
 // Minimum application value (in ₹) a category must EXCEED. Retail has no floor
 // (starts at 1 lot) on Mainboard; the HNI buckets need enough lots to cross
@@ -41,11 +67,16 @@ function memberCatMinLots(cat, lotValue, isSME) {
 // ipoId is null when opened at #/me — the standalone "my profits" entry point.
 // Members previously had to dig out an old apply link to check what they were
 // owed, because the bare URL shows an admin login they can never get past.
-function MemberPortal({ ipoId }) {
+function MemberPortal({ ipoId, dark, onToggleDark, onSwitchToAdmin }) {
   const applyMode = !!ipoId;
-  const [ipo,        setIpo]        = useState(null);
-  const [ipoErr,     setIpoErr]     = useState('');
-  const [tab,        setTab]        = useState(applyMode ? 'apply' : 'summary');
+  const [ipo,              setIpo]              = useState(null);
+  const [ipoErr,           setIpoErr]           = useState('');
+  const [tab,              setTab]              = useState(applyMode ? 'apply' : 'summary');
+  const [internalApplyIpo, setInternalApplyIpo] = useState(null);
+  const [refreshNonce,     setRefreshNonce]     = useState(0);
+  const [summaryRefreshing, setSummaryRefreshing] = useState(false);
+  const [accountOpen,      setAccountOpen]      = useState(false);
+  const [summaryData,      setSummaryData]      = useState(null);
   // A PIN login (migration 028) yields a session token, remembered in
   // localStorage so the installed app opens straight to the member's profits.
   // The pre-028 PAN-only session carries the PAN itself as its credential, so
@@ -64,13 +95,17 @@ function MemberPortal({ ipoId }) {
   const [appsPromise, setAppsPromise] = useState(null);
   const [gridPromise, setGridPromise] = useState(null);
   useEffect(() => {
+    setInternalApplyIpo(null);
+    setTab(applyMode ? 'apply' : 'summary');
+    setIpo(null);
+    setIpoErr('');
     if (!applyMode) return;
     let alive = true;
     window.MemberAPI.getApplyIpo(ipoId)
       .then(d => { if (alive) { if (d) setIpo(d); else setIpoErr('This IPO could not be found.'); } })
       .catch(() => alive && setIpoErr('Could not load this IPO. Check your connection.'));
     return () => { alive = false; };
-  }, [ipoId]);
+  }, [applyMode, ipoId]);
 
   useEffect(() => {
     if (!applyMode || !session || !ipoId) { setAppsPromise(null); setGridPromise(null); return; }
@@ -81,6 +116,7 @@ function MemberPortal({ ipoId }) {
   const forget = () => {
     try { localStorage.removeItem(MEMBER_SESSION_KEY); } catch (e) {}
     try { sessionStorage.removeItem(MEMBER_SESSION_KEY); } catch (e) {}
+    clearMemberSummaryCaches();
   };
   const onLogin = (s) => {
     setExpired(false);
@@ -91,25 +127,59 @@ function MemberPortal({ ipoId }) {
   const onLogout = () => {
     window.MemberAPI.logout(session);
     setSession(null);
+    setSummaryData(null);
+    setInternalApplyIpo(null);
+    setAccountOpen(false);
     forget();
   };
   // Any member call that finds the session dead (expired, PIN reset by the
   // admin, PAN deactivated) lands here: back to the login screen, with a note.
   useEffect(() => {
-    window.MemberAPI.onSessionExpired = () => { forget(); setSession(null); setExpired(true); };
+    window.MemberAPI.onSessionExpired = () => {
+      forget();
+      setSession(null);
+      setSummaryData(null);
+      setInternalApplyIpo(null);
+      setAccountOpen(false);
+      setExpired(true);
+    };
     return () => { window.MemberAPI.onSessionExpired = null; };
   }, []);
+
+  const showInternalApply = !applyMode && !!internalApplyIpo && !!session;
 
   return (
     <div style={{ minHeight: '100vh', background: 'radial-gradient(1100px 480px at 50% -8%, var(--brand-tint), transparent 62%), var(--bg)', display: 'grid', placeItems: 'center', padding: '28px 14px calc(28px + env(safe-area-inset-bottom, 0px))' }}>
       <div className="animate member-portal" style={{ width: '100%' }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 20 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 20, gap: 10 }}>
           <Logo size={26} />
-          {session && (
-            <button onClick={onLogout} style={{ border: 'none', background: 'none', color: 'var(--ink-3)', fontSize: 13, fontWeight: 700, cursor: 'pointer' }}>
-              Log out
-            </button>
-          )}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            {onToggleDark && (
+              <IconButton name={dark ? 'sun' : 'moon'} size={34} tip="Toggle theme" onClick={onToggleDark} />
+            )}
+            {session && !applyMode && !showInternalApply && (
+              <>
+                <IconButton name="refresh" size={34} tip="Refresh" spin={summaryRefreshing}
+                  disabled={summaryRefreshing} onClick={() => setRefreshNonce(n => n + 1)} />
+                <button onClick={() => setAccountOpen(true)} style={{
+                  border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--ink-2)',
+                  fontSize: 12.5, fontWeight: 700, cursor: 'pointer', borderRadius: 'var(--r-sm)',
+                  padding: '6px 10px', display: 'inline-flex', alignItems: 'center', gap: 5,
+                }}>
+                  <Icon name="settings" size={14} /> Account
+                </button>
+              </>
+            )}
+            {session ? (
+              <button onClick={onLogout} style={{ border: 'none', background: 'none', color: 'var(--ink-3)', fontSize: 13, fontWeight: 700, cursor: 'pointer', padding: '6px 6px' }}>
+                Log out
+              </button>
+            ) : (!applyMode && onSwitchToAdmin && (
+              <button onClick={onSwitchToAdmin} style={{ border: 'none', background: 'none', color: 'var(--ink-3)', fontSize: 12.5, fontWeight: 700, cursor: 'pointer', padding: '6px 6px' }}>
+                Admin login
+              </button>
+            ))}
+          </div>
         </div>
 
         {ipoErr && !ipo
@@ -118,39 +188,142 @@ function MemberPortal({ ipoId }) {
               <div style={{ fontSize: 13.5, color: 'var(--ink-3)' }}>{ipoErr}</div>
             </Card>
           : !session
-            ? <MemberLogin ipo={ipo} onLogin={onLogin} expired={expired} applyMode={applyMode} />
-            : (
-              <>
-                {/* No tab bar at #/me — there is no IPO to apply to. */}
-                {applyMode && (
-                  <div style={{ display: 'flex', gap: 6, background: 'var(--surface-2)', border: '1px solid var(--border)', borderRadius: 'var(--r-md)', padding: 4, marginBottom: 16 }}>
-                    {[['apply', 'Apply'], ['summary', 'My profits']].map(([key, label]) => (
-                      <button key={key} onClick={() => setTab(key)} style={{
-                        flex: 1, border: 'none', borderRadius: 'var(--r-sm)', padding: '9px 12px', cursor: 'pointer',
-                        fontSize: 13.5, fontWeight: 700,
-                        background: tab === key ? 'var(--surface)' : 'transparent',
-                        color: tab === key ? 'var(--brand)' : 'var(--ink-3)',
-                        boxShadow: tab === key ? 'var(--shadow-sm, 0 1px 2px rgba(0,0,0,.06))' : 'none',
-                      }}>{label}</button>
-                    ))}
-                  </div>
-                )}
-                {applyMode && tab === 'apply'
-                  ? (ipo
-                      ? <MemberApply ipo={ipo} ipoId={ipoId} session={session} appsPromise={appsPromise} gridPromise={gridPromise} />
-                      : <Card pad={28} style={{ textAlign: 'center', color: 'var(--ink-3)', fontSize: 13.5 }}>Loading…</Card>)
-                  : <MemberSummary session={session} />}
-              </>
-            )}
+            ? <MemberLogin ipo={ipo} onLogin={onLogin} expired={expired} applyMode={applyMode} onSwitchToAdmin={!applyMode ? onSwitchToAdmin : null} />
+            : showInternalApply
+              ? (
+                <>
+                  <button onClick={() => setInternalApplyIpo(null)} style={{
+                    border: 'none', background: 'none', padding: 0, marginBottom: 14,
+                    display: 'inline-flex', alignItems: 'center', gap: 5,
+                    color: 'var(--brand)', fontSize: 13, fontWeight: 700, cursor: 'pointer',
+                  }}>
+                    <Icon name="chevL" size={15} /> Back to My profits
+                  </button>
+                  <MemberApply ipo={internalApplyIpo} ipoId={internalApplyIpo.id} session={session}
+                    onSubmitted={() => setRefreshNonce(n => n + 1)} />
+                </>
+              )
+              : (
+                <>
+                  {/* No tab bar at #/me — there is no external deep-link IPO. */}
+                  {applyMode && (
+                    <div style={{ display: 'flex', gap: 6, background: 'var(--surface-2)', border: '1px solid var(--border)', borderRadius: 'var(--r-md)', padding: 4, marginBottom: 16 }}>
+                      {[['apply', 'Apply'], ['summary', 'My profits']].map(([key, label]) => (
+                        <button key={key} onClick={() => setTab(key)} style={{
+                          flex: 1, border: 'none', borderRadius: 'var(--r-sm)', padding: '9px 12px', cursor: 'pointer',
+                          fontSize: 13.5, fontWeight: 700,
+                          background: tab === key ? 'var(--surface)' : 'transparent',
+                          color: tab === key ? 'var(--brand)' : 'var(--ink-3)',
+                          boxShadow: tab === key ? 'var(--shadow-sm, 0 1px 2px rgba(0,0,0,.06))' : 'none',
+                        }}>{label}</button>
+                      ))}
+                    </div>
+                  )}
+                  {applyMode && tab === 'apply'
+                    ? (ipo
+                        ? <MemberApply ipo={ipo} ipoId={ipoId} session={session} appsPromise={appsPromise} gridPromise={gridPromise}
+                            onSubmitted={() => setRefreshNonce(n => n + 1)} />
+                        : <Card pad={28} style={{ textAlign: 'center', color: 'var(--ink-3)', fontSize: 13.5 }}>Loading…</Card>)
+                    : <MemberSummary session={session} refreshNonce={refreshNonce}
+                        onRefreshingChange={setSummaryRefreshing}
+                        onDataChange={setSummaryData}
+                        onOpenApply={(oi) => setInternalApplyIpo(oi)}
+                        onOpenAccount={() => setAccountOpen(true)}
+                        onRefresh={() => setRefreshNonce(n => n + 1)} />}
+                </>
+              )}
       </div>
+      {accountOpen && session && (
+        <MemberAccountModal
+          session={session}
+          data={summaryData}
+          onClose={() => setAccountOpen(false)}
+          onUpiUpdated={(upi) => {
+            setSummaryData(prev => {
+              const next = prev ? { ...prev, upi_id: upi } : prev;
+              const ck = memberSummaryCacheKey(session);
+              if (ck && next) { try { localStorage.setItem(ck, JSON.stringify(next)); } catch (e) {} }
+              return next;
+            });
+            setRefreshNonce(n => n + 1);
+          }}
+          onLogoutAll={() => {
+            setSession(null);
+            setSummaryData(null);
+            setInternalApplyIpo(null);
+            setAccountOpen(false);
+            forget();
+          }} />
+      )}
     </div>
   );
 }
 
-function MemberSummary({ session }) {
-  const [data,    setData]    = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [err,     setErr]     = useState('');
+function useMemberInstallPrompt() {
+  const [promptEvt, setPromptEvt] = useState(null);
+  const [dismissed, setDismissed] = useState(() => {
+    try { return localStorage.getItem(MEMBER_A2HS_DISMISSED_KEY) === '1'; } catch (e) { return false; }
+  });
+  const isStandalone = useMemo(() => {
+    try {
+      return window.matchMedia('(display-mode: standalone)').matches || !!window.navigator.standalone;
+    } catch (e) { return false; }
+  }, []);
+  const isIOS = useMemo(() => {
+    try {
+      return /iPad|iPhone|iPod/.test(navigator.userAgent || '') && !window.MSStream;
+    } catch (e) { return false; }
+  }, []);
+
+  useEffect(() => {
+    const onPrompt = (e) => { e.preventDefault(); setPromptEvt(e); };
+    const onInstalled = () => { setPromptEvt(null); setDismissed(true); };
+    window.addEventListener('beforeinstallprompt', onPrompt);
+    window.addEventListener('appinstalled', onInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onPrompt);
+      window.removeEventListener('appinstalled', onInstalled);
+    };
+  }, []);
+
+  const dismiss = () => {
+    setDismissed(true);
+    try { localStorage.setItem(MEMBER_A2HS_DISMISSED_KEY, '1'); } catch (e) {}
+  };
+  const triggerInstall = async () => {
+    if (!promptEvt) return;
+    try {
+      promptEvt.prompt();
+      const res = await promptEvt.userChoice;
+      if (res && res.outcome === 'accepted') dismiss();
+    } catch (e) {}
+    setPromptEvt(null);
+  };
+
+  return {
+    visible: !dismissed && !isStandalone && (!!promptEvt || isIOS),
+    canPrompt: !!promptEvt,
+    isIOS,
+    triggerInstall,
+    dismiss,
+  };
+}
+
+function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange, onOpenApply, onOpenAccount, onRefresh }) {
+  const cacheKey = useMemo(() => memberSummaryCacheKey(session), [session && session.key]);
+  const [data, setData] = useState(() => {
+    if (!cacheKey) return null;
+    try {
+      const raw = localStorage.getItem(cacheKey);
+      return raw ? JSON.parse(raw) : null;
+    } catch (e) { return null; }
+  });
+  const [loading,    setLoading]    = useState(!data);
+  const [refreshing, setRefreshing] = useState(false);
+  const [err,        setErr]        = useState('');
+  const [ipoQuery,   setIpoQuery]   = useState('');
+  const [ipoFilter,  setIpoFilter]  = useState('all'); // 'all' | 'allotted' | 'pending' | 'paid' | 'awaiting'
+  const [showAllPayouts, setShowAllPayouts] = useState(false);
   // Every hook must run on every render, before any early return below —
   // otherwise the count changes once loading flips false and React throws
   // "Rendered more hooks than during the previous render". useSortState is a
@@ -159,6 +332,7 @@ function MemberSummary({ session }) {
   const [pansSort, onPansSort] = useSortState('total', 'desc');
   const [selectedIpo, setSelectedIpo] = useState(null);
   const detailCacheRef = useRef({});
+  const a2hs = useMemberInstallPrompt();
   const f = (n, o) => (window.fmtINR ? window.fmtINR(n, o) : '₹' + (n || 0));
   // Annualised, money-weighted return -- solved client-side (window.xirr,
   // src/db.js) from the raw dated cash-flow legs the member_summary RPC
@@ -173,17 +347,49 @@ function MemberSummary({ session }) {
 
   useEffect(() => {
     let alive = true;
+    setErr('');
+    if (data) setRefreshing(true); else setLoading(true);
+    if (onRefreshingChange) onRefreshingChange(true);
     window.MemberAPI.summary(session)
-      .then(d => { if (alive) { setData(d || {}); setLoading(false); } })
-      .catch(() => { if (alive) { setErr('Could not load your profits. Please try again.'); setLoading(false); } });
+      .then(d => {
+        if (!alive) return;
+        const next = d || {};
+        setData(next);
+        if (onDataChange) onDataChange(next);
+        if (cacheKey) {
+          try { localStorage.setItem(cacheKey, JSON.stringify(next)); } catch (e) {}
+        }
+        detailCacheRef.current = {};
+        setLoading(false);
+        setRefreshing(false);
+        if (onRefreshingChange) onRefreshingChange(false);
+      })
+      .catch(() => {
+        if (!alive) return;
+        setErr('Could not load your profits. Please try again.');
+        setLoading(false);
+        setRefreshing(false);
+        if (onRefreshingChange) onRefreshingChange(false);
+      });
     return () => { alive = false; };
-  }, [session.key]);
+  }, [session.key, refreshNonce]);
 
-  if (loading) return <Card pad={28} style={{ textAlign: 'center', color: 'var(--ink-3)', fontSize: 13.5 }}>Loading your profits…</Card>;
-  if (err)     return <Card pad={28} style={{ textAlign: 'center', color: 'var(--loss)', fontSize: 13.5, fontWeight: 600 }}>{err}</Card>;
+  if (loading && !data) return <Card pad={28} style={{ textAlign: 'center', color: 'var(--ink-3)', fontSize: 13.5 }}>Loading your profits…</Card>;
+  if (err && !data) {
+    return (
+      <Card pad={28} style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12 }}>
+        <div style={{ color: 'var(--loss)', fontSize: 13.5, fontWeight: 700 }}>{err}</div>
+        {onRefresh && (
+          <Button variant="primary" size="sm" icon="refresh" onClick={onRefresh}>Retry</Button>
+        )}
+      </Card>
+    );
+  }
 
   const d        = data || {};
   const ipos     = d.ipos || [];
+  const openIpos = d.open_ipos || [];
+  const payouts  = d.payouts || [];
   const applied  = d.pans_applied || 0;
   const allot    = d.allotments || 0;
   const rate     = applied > 0 ? Math.round(allot / applied * 100) : 0;
@@ -213,20 +419,133 @@ function MemberSummary({ session }) {
     { key: 'profit',        label: 'Profit',   align: 'right', get: p => p.profit || 0, defDir: 'desc' },
     { key: 'settle_status', label: 'Status',   align: 'right', get: p => p.settle_status || '' },
   ];
-  const sortedIpos = sortRows(ipos, iposSort, cols);
+  const qNorm = ipoQuery.trim().toLowerCase();
+  const filteredIpos = ipos.filter(p => {
+    if (ipoFilter === 'allotted' && !(p.allotted > 0)) return false;
+    if (ipoFilter === 'pending' && p.settle_status !== 'pending' && p.settle_status !== 'partly') return false;
+    if (ipoFilter === 'paid' && p.settle_status !== 'paid') return false;
+    if (ipoFilter === 'awaiting' && p.settle_status !== 'awaiting' && p.allot_state !== 'pending') return false;
+    if (qNorm && !String(p.name || '').toLowerCase().includes(qNorm) && !String(p.short || '').toLowerCase().includes(qNorm)) return false;
+    return true;
+  });
+  const sortedIpos = sortRows(filteredIpos, iposSort, cols);
 
   // Pool share alone -- total minus the personal allotted-PAN bonus, so the
   // "separate and together" figures always add back to total_profit exactly.
   const totalBonus     = d.total_bonus || 0;
   const totalPoolShare = (d.total_profit || 0) - totalBonus;
+  const paidProfit     = d.paid_profit || 0;
+  const pendingProfit  = d.pending_profit || 0;
   const familyPans     = d.pans || null;   // only present for the family head (migration 011)
+  const showIpoTools   = ipos.length > 5;
+  const visiblePayouts = showAllPayouts ? payouts : payouts.slice(0, 6);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      <div style={{ fontSize: 12.5, color: 'var(--ink-3)', fontWeight: 700 }}>
-        Signed in as {session.holder || d.login_holder || d.name || session.name}
-        {(() => { const pool = d.name || session.name; const who = session.holder || d.login_holder; return pool && who && pool !== who ? <span style={{ fontWeight: 600, color: 'var(--ink-4, var(--ink-3))' }}> · {pool}'s pool</span> : null; })()}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+        <div style={{ fontSize: 12.5, color: 'var(--ink-3)', fontWeight: 700 }}>
+          Signed in as {session.holder || d.login_holder || d.name || session.name}
+          {(() => { const pool = d.name || session.name; const who = session.holder || d.login_holder; return pool && who && pool !== who ? <span style={{ fontWeight: 600, color: 'var(--ink-4, var(--ink-3))' }}> · {pool}'s pool</span> : null; })()}
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          {refreshing && <span style={{ fontSize: 11, color: 'var(--ink-3)', fontWeight: 600 }}>Updating…</span>}
+          {isFamily && (
+            <button onClick={onOpenAccount} style={{
+              border: '1px solid var(--border)', background: 'var(--surface)', borderRadius: 999,
+              padding: '3px 10px', fontSize: 11, fontWeight: 700, cursor: 'pointer',
+              color: d.upi_id ? 'var(--ink-2)' : 'var(--warn)',
+              display: 'inline-flex', alignItems: 'center', gap: 4,
+            }}>
+              <Icon name="wallet" size={11} />
+              {d.upi_id ? d.upi_id : 'Add payout UPI'}
+            </button>
+          )}
+        </div>
       </div>
+
+      {err && data && (
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '9px 12px', borderRadius: 'var(--r-sm)', background: 'var(--warn-soft)', color: 'var(--warn)', fontSize: 12, fontWeight: 700 }}>
+          <span>Could not refresh latest numbers — showing saved view.</span>
+          {onRefresh && <button onClick={onRefresh} style={{ border: 'none', background: 'none', color: 'inherit', fontWeight: 800, textDecoration: 'underline', cursor: 'pointer', padding: 0 }}>Retry</button>}
+        </div>
+      )}
+
+      {pendingProfit !== 0 && (
+        <Card pad={13} style={{ background: 'var(--warn-soft)', border: '1px solid var(--warn)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+            <Icon name="clock" size={17} color="var(--warn)" style={{ flexShrink: 0 }} />
+            <div style={{ fontSize: 12.5, lineHeight: 1.4 }}>
+              <strong style={{ color: 'var(--ink)' }}>Pending payout: {f(pendingProfit)}</strong>
+              <div style={{ fontSize: 11.5, color: 'var(--ink-2)' }}>
+                {isFamily
+                  ? (d.upi_id ? `Settlement scheduled to ${d.upi_id}` : 'Set your UPI ID so the admin can pay via UPI')
+                  : 'Pending settlement with the pool admin'}
+              </div>
+            </div>
+          </div>
+          {isFamily && !d.upi_id && onOpenAccount && (
+            <Button variant="ghost" size="sm" onClick={onOpenAccount}>Add UPI ID</Button>
+          )}
+        </Card>
+      )}
+
+      {openIpos.length > 0 && (
+        <Card pad={0}>
+          <div style={{ padding: '14px 16px', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+            <div>
+              <div style={{ fontSize: 14, fontWeight: 800, display: 'flex', alignItems: 'center', gap: 7 }}>
+                Open &amp; Upcoming IPOs
+                <Badge tone="brand" style={{ fontSize: 10 }}>{openIpos.length}</Badge>
+              </div>
+              <div style={{ fontSize: 11.5, color: 'var(--ink-3)', marginTop: 2 }}>Tap an open IPO to record or edit your PAN applications</div>
+            </div>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column' }}>
+            {openIpos.map((oi, idx) => {
+              const appliedCnt = oi.my_applied || 0;
+              const totPans = oi.total_pans || 0;
+              return (
+                <div key={oi.id}
+                  onClick={oi.can_apply && onOpenApply ? () => onOpenApply(oi) : undefined}
+                  className={oi.can_apply ? 'ui-row-hover' : ''}
+                  style={{
+                    padding: '12px 16px',
+                    borderTop: idx === 0 ? 'none' : '1px solid var(--border)',
+                    display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12,
+                    cursor: oi.can_apply ? 'pointer' : 'default',
+                  }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 11, minWidth: 0 }}>
+                    <IpoLogo ipo={{ hue: 220, logo: (oi.short || oi.name || '?').slice(0, 2).toUpperCase(), name: oi.name, short: oi.short }} size={36} />
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontSize: 13.5, fontWeight: 800, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{oi.name}</span>
+                        <Badge tone={oi.type === 'SME' ? 'sme' : 'mainboard'} style={{ fontSize: 10 }}>{oi.type}</Badge>
+                      </div>
+                      <div style={{ fontSize: 11.5, color: 'var(--ink-3)', marginTop: 2, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        {oi.band_high ? <span>₹{oi.band_low}–{oi.band_high}</span> : null}
+                        {oi.close_date && <span>· Closes {fmtShortDate(oi.close_date)}</span>}
+                        {!oi.can_apply && oi.open_date && <span>· Opens {fmtShortDate(oi.open_date)}</span>}
+                      </div>
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                    {oi.can_apply ? (
+                      <>
+                        <Badge tone={appliedCnt > 0 ? 'profit' : 'info'} style={{ fontSize: 10.5 }}>
+                          {appliedCnt > 0 ? (isFamily ? `${appliedCnt}/${totPans} applied` : 'Applied') : 'Apply'}
+                        </Badge>
+                        <Icon name="chevR" size={14} color="var(--ink-3)" />
+                      </>
+                    ) : (
+                      <Badge tone="neutral" style={{ fontSize: 10.5 }}>Upcoming</Badge>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </Card>
+      )}
 
       {d.rank && d.total_members > 1 && (
         <Card pad={16} style={{
@@ -254,7 +573,11 @@ function MemberSummary({ session }) {
         <Stat label={isFamily ? 'Profit till date' : 'Your profit'} value={f(d.total_profit, { compact: true })} tone={d.total_profit >= 0 ? 'var(--profit)' : 'var(--loss)'}
           sub={totalBonus !== 0
             ? `${f(totalPoolShare, { compact: true })} pool share + ${f(totalBonus, { compact: true })} bonus`
-            : (d.pending_profit !== 0 ? f(d.pending_profit, { compact: true }) + ' pending' : 'all settled')} />
+            : (pendingProfit !== 0 ? f(pendingProfit, { compact: true }) + ' pending' : 'all settled')} />
+        {(paidProfit !== 0 || pendingProfit !== 0) && (
+          <Stat label="Received till date" value={f(paidProfit, { compact: true })} tone="var(--profit)"
+            sub={pendingProfit !== 0 ? `${f(pendingProfit, { compact: true })} pending payout` : 'nothing pending'} />
+        )}
         {totalBonus !== 0 && (
           <Stat label="Allotted-PAN bonus" value={f(totalBonus, { compact: true })} tone="var(--warn)"
             sub="kept personally, on top of your pool share" />
@@ -272,6 +595,40 @@ function MemberSummary({ session }) {
         <div style={{ padding: '14px 16px', borderBottom: '1px solid var(--border)' }}>
           <div style={{ fontSize: 14, fontWeight: 800 }}>{isFamily ? 'Your IPOs' : 'Your applications'}</div>
           <div style={{ fontSize: 11.5, color: 'var(--ink-3)', marginTop: 2 }}>Tap any IPO to view PAN status, funding &amp; individual profit</div>
+          {showIpoTools && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 11 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, border: '1px solid var(--border-strong)', borderRadius: 'var(--r-sm)', padding: '7px 10px', background: 'var(--surface-2)' }}>
+                <Icon name="search" size={14} color="var(--ink-3)" style={{ flexShrink: 0 }} />
+                <input value={ipoQuery} onChange={e => setIpoQuery(e.target.value)}
+                  placeholder="Search IPO…" aria-label="Search IPOs"
+                  style={{ border: 'none', outline: 'none', background: 'transparent', fontSize: 12.5, fontWeight: 600, color: 'var(--ink)', width: '100%' }} />
+                {ipoQuery && (
+                  <button onClick={() => setIpoQuery('')} style={{ border: 'none', background: 'none', padding: 0, cursor: 'pointer', color: 'var(--ink-3)', display: 'grid', placeItems: 'center' }}>
+                    <Icon name="x" size={13} />
+                  </button>
+                )}
+              </div>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {[
+                  ['all', 'All'],
+                  ['allotted', 'Allotted'],
+                  ['pending', 'Pending payout'],
+                  ['paid', 'Paid'],
+                  ['awaiting', 'Awaiting'],
+                ].map(([k, lbl]) => {
+                  const active = ipoFilter === k;
+                  return (
+                    <button key={k} onClick={() => setIpoFilter(k)} style={{
+                      border: '1px solid', borderColor: active ? 'var(--brand)' : 'var(--border)',
+                      background: active ? 'var(--brand-tint)' : 'var(--surface)',
+                      color: active ? 'var(--brand)' : 'var(--ink-3)',
+                      borderRadius: 999, padding: '3px 10px', fontSize: 11, fontWeight: 700, cursor: 'pointer',
+                    }}>{lbl}</button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
         <div style={{ overflowX: 'auto' }}>
           <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 420 }}>
@@ -299,15 +656,68 @@ function MemberSummary({ session }) {
                   </tr>
                 );
               })}
-              {ipos.length === 0 && (
+              {sortedIpos.length === 0 && (
                 <tr style={{ borderTop: '1px solid var(--border)' }}>
-                  <td colSpan={cols.length} style={{ padding: '18px', textAlign: 'center', color: 'var(--ink-3)', fontSize: 13 }}>No applications yet.</td>
+                  <td colSpan={cols.length} style={{ padding: '18px', textAlign: 'center', color: 'var(--ink-3)', fontSize: 13 }}>
+                    {ipos.length === 0 ? 'No applications yet.' : 'No IPOs match this filter.'}
+                  </td>
                 </tr>
               )}
             </tbody>
           </table>
         </div>
       </Card>
+
+      {payouts.length > 0 && (
+        <Card pad={0}>
+          <div style={{ padding: '14px 16px', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+            <div>
+              <div style={{ fontSize: 14, fontWeight: 800 }}>Settlement payouts</div>
+              <div style={{ fontSize: 11.5, color: 'var(--ink-3)', marginTop: 2 }}>
+                {isFamily ? 'Category-wise payouts recorded for your family' : 'Your PAN share across settled IPOs'}
+              </div>
+            </div>
+            {payouts.length > 6 && (
+              <button onClick={() => setShowAllPayouts(v => !v)} style={{ border: 'none', background: 'none', color: 'var(--brand)', fontSize: 12, fontWeight: 700, cursor: 'pointer', padding: 0 }}>
+                {showAllPayouts ? 'Show less' : `Show all (${payouts.length})`}
+              </button>
+            )}
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column' }}>
+            {visiblePayouts.map((po, idx) => {
+              const isPaid = po.status === 'paid';
+              return (
+                <div key={po.id || (po.ipo_id + '_' + po.category + '_' + idx)} style={{
+                  padding: '11px 16px',
+                  borderTop: idx === 0 ? 'none' : '1px solid var(--border)',
+                  display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12,
+                }}>
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: 13, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <span>{po.short || po.name}</span>
+                      <Badge tone={po.category === 'SME' ? 'sme' : 'neutral'} style={{ fontSize: 10 }}>
+                        {po.type === 'SME' && po.category === 'Retail' ? 'Individual' : po.category}
+                      </Badge>
+                    </div>
+                    <div style={{ fontSize: 11, color: 'var(--ink-3)', marginTop: 2 }}>
+                      {isPaid && po.paid_date ? `Paid on ${fmtShortDate(po.paid_date)}` : isPaid ? 'Marked paid' : 'Pending transfer'}
+                      {po.bonus ? ` · incl. ${f(po.bonus, { compact: true })} bonus` : ''}
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                    <span className="num" style={{ fontSize: 13.5, fontWeight: 800, color: po.amount > 0 ? 'var(--profit)' : po.amount < 0 ? 'var(--loss)' : 'var(--ink-2)' }}>
+                      {f(po.amount, { compact: true })}
+                    </span>
+                    <Badge tone={isPaid ? 'profit' : 'warn'} style={{ fontSize: 10 }}>
+                      {isPaid ? 'Paid' : 'Pending'}
+                    </Badge>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </Card>
+      )}
 
       {isFamily && familyPans && familyPans.length > 0 && (() => {
         const hasAnyBonus = familyPans.some(p => (p.bonus || 0) !== 0);
@@ -349,6 +759,26 @@ function MemberSummary({ session }) {
           </Card>
         );
       })()}
+
+      {a2hs.visible && (
+        <Card pad={14} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, background: 'var(--surface-2)' }}>
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontSize: 13, fontWeight: 800 }}>Add IPO Pool to Home Screen</div>
+            <div style={{ fontSize: 11.5, color: 'var(--ink-3)', marginTop: 2 }}>
+              {a2hs.canPrompt
+                ? 'Open your profits in one tap without searching for the link.'
+                : 'In Safari, tap Share and choose "Add to Home Screen" for 1-tap access.'}
+            </div>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+            {a2hs.canPrompt && <Button variant="primary" size="sm" onClick={a2hs.triggerInstall}>Install</Button>}
+            <button onClick={a2hs.dismiss} aria-label="Dismiss" style={{ border: 'none', background: 'none', color: 'var(--ink-3)', cursor: 'pointer', padding: 4, display: 'grid', placeItems: 'center' }}>
+              <Icon name="x" size={15} />
+            </button>
+          </div>
+        </Card>
+      )}
+
       {selectedIpo && (
         <MemberIpoDetailModal
           ipoRow={selectedIpo}
@@ -356,6 +786,217 @@ function MemberSummary({ session }) {
           cacheRef={detailCacheRef}
           onClose={() => setSelectedIpo(null)} />
       )}
+    </div>
+  );
+}
+
+function MemberAccountModal({ session, data, onClose, onUpiUpdated, onLogoutAll }) {
+  const isHead = !!(data ? data.is_head : session.isHead);
+  const pans   = session.pans || [];
+  const hasToken = !!(session && session.token);
+
+  const [upi, setUpi] = useState(() => (data && data.upi_id) || '');
+  const [upiSaving, setUpiSaving] = useState(false);
+  const [upiMsg, setUpiMsg] = useState('');
+  const [upiErr, setUpiErr] = useState('');
+
+  const [oldPin, setOldPin] = useState('');
+  const [newPin, setNewPin] = useState('');
+  const [newPin2, setNewPin2] = useState('');
+  const [showPins, setShowPins] = useState(false);
+  const [pinSaving, setPinSaving] = useState(false);
+  const [pinMsg, setPinMsg] = useState('');
+  const [pinErr, setPinErr] = useState('');
+
+  const [devBusy, setDevBusy] = useState(false);
+  const [devMsg, setDevMsg] = useState('');
+  const [devErr, setDevErr] = useState('');
+
+  useEffect(() => {
+    if (data && data.upi_id !== undefined) setUpi(data.upi_id || '');
+  }, [data && data.upi_id]);
+
+  const onPinInput = (set) => (e) => { set(e.target.value.replace(/[^0-9]/g, '').slice(0, 6)); setPinErr(''); setPinMsg(''); };
+
+  const saveUpi = async () => {
+    if (upiSaving) return;
+    const clean = upi.trim();
+    if (clean && !/^[A-Za-z0-9.\-_]{2,256}@[A-Za-z0-9.\-_]{2,64}$/.test(clean)) {
+      setUpiErr('Enter a valid UPI ID (e.g. name@okicici).');
+      return;
+    }
+    setUpiSaving(true); setUpiErr(''); setUpiMsg('');
+    try {
+      const res = await window.MemberAPI.updateUpi(session, clean || null);
+      const saved = (res && res.upi_id) || '';
+      setUpi(saved);
+      setUpiMsg(saved ? 'Payout UPI ID saved.' : 'Payout UPI ID cleared.');
+      if (onUpiUpdated) onUpiUpdated(saved || null);
+    } catch (e) {
+      if (!e?.sessionExpired) setUpiErr(e.message || 'Could not save UPI ID.');
+    }
+    setUpiSaving(false);
+  };
+
+  const savePin = async () => {
+    if (pinSaving) return;
+    if (!/^[0-9]{4,6}$/.test(oldPin)) { setPinErr('Enter your current 4 to 6 digit PIN.'); return; }
+    if (!/^[0-9]{4,6}$/.test(newPin)) { setPinErr('New PIN must be 4 to 6 digits.'); return; }
+    if (newPin !== newPin2) { setPinErr("The new PINs don't match."); return; }
+    if (newPin === oldPin) { setPinErr('Choose a different PIN than your current one.'); return; }
+    setPinSaving(true); setPinErr(''); setPinMsg('');
+    try {
+      const res = await window.MemberAPI.changePin(session, oldPin, newPin);
+      if (res && res.status === 'ok') {
+        setOldPin(''); setNewPin(''); setNewPin2('');
+        setPinMsg('PIN updated.');
+      } else if (res && res.status === 'wrong_pin') {
+        setOldPin('');
+        setPinErr(`Current PIN is wrong. ${res.attempts_left} ${res.attempts_left === 1 ? 'try' : 'tries'} left before a 15-minute lock.`);
+      } else if (res && res.status === 'locked') {
+        const mins = Math.max(1, Math.ceil((res.retry_seconds || 900) / 60));
+        setPinErr(`Too many wrong PINs. Try again in ${mins} minute${mins === 1 ? '' : 's'}, or ask the admin to reset it.`);
+      } else {
+        setPinErr('Could not update PIN.');
+      }
+    } catch (e) {
+      if (!e?.sessionExpired) setPinErr(e.message || 'Could not update PIN.');
+    }
+    setPinSaving(false);
+  };
+
+  const revokeDevices = async (keepCurrent) => {
+    if (devBusy) return;
+    setDevBusy(true); setDevErr(''); setDevMsg('');
+    try {
+      const res = await window.MemberAPI.logoutAll(session, keepCurrent);
+      if (!keepCurrent) {
+        if (onLogoutAll) onLogoutAll();
+        return;
+      }
+      const n = (res && res.revoked) || 0;
+      setDevMsg(n > 0 ? `Signed out of ${n} other device${n === 1 ? '' : 's'}.` : 'No other active device sessions found.');
+    } catch (e) {
+      if (!e?.sessionExpired) setDevErr(e.message || 'Could not update sessions.');
+    }
+    setDevBusy(false);
+  };
+
+  const inputBox = { display: 'flex', alignItems: 'center', gap: 8, border: '1.5px solid var(--border-strong)', borderRadius: 'var(--r-sm)', padding: '9px 12px', background: 'var(--surface)' };
+
+  return (
+    <div className="modal-overlay" onClick={onClose} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.48)', zIndex: 70, display: 'grid', placeItems: 'center', padding: 16 }}>
+      <div className="modal-card" onClick={e => e.stopPropagation()} style={{ background: 'var(--surface)', borderRadius: 'var(--r-lg)', width: '100%', maxWidth: 480, maxHeight: 'calc(100dvh - 32px)', display: 'flex', flexDirection: 'column', boxShadow: 'var(--sh-pop)', overflow: 'hidden', animation: 'popIn .22s cubic-bezier(.2,.7,.3,1)' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '16px 20px', borderBottom: '1px solid var(--border)', flexShrink: 0 }}>
+          <div>
+            <div style={{ fontSize: 15.5, fontWeight: 800 }}>Account &amp; Security</div>
+            <div style={{ fontSize: 12, color: 'var(--ink-3)', marginTop: 2 }}>
+              {session.holder || session.name} · {isHead ? 'Family head (all family PANs)' : 'Single PAN view'}
+            </div>
+          </div>
+          <button onClick={onClose} aria-label="Close" style={{ width: 32, height: 32, borderRadius: 8, border: '1px solid var(--border)', background: 'var(--surface-2)', display: 'grid', placeItems: 'center', cursor: 'pointer', color: 'var(--ink-2)' }}>
+            <Icon name="x" size={16} />
+          </button>
+        </div>
+
+        <div style={{ padding: '16px 20px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 18 }}>
+          {pans.length > 0 && (
+            <div>
+              <div style={{ fontSize: 11.5, fontWeight: 800, color: 'var(--ink-3)', textTransform: 'uppercase', letterSpacing: '.05em', marginBottom: 8 }}>
+                Registered PAN{pans.length === 1 ? '' : 's'} ({pans.length})
+              </div>
+              <div style={{ border: '1px solid var(--border)', borderRadius: 'var(--r-md)', overflow: 'hidden' }}>
+                {pans.map((p, idx) => (
+                  <div key={p.id} style={{ padding: '9px 12px', borderTop: idx === 0 ? 'none' : '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <div style={{ fontSize: 13, fontWeight: 700 }}>{p.holder} <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--ink-3)' }}>· {p.relation}</span></div>
+                    <span className="num" style={{ fontSize: 12, color: 'var(--ink-3)', letterSpacing: '.05em' }}>{p.pan_masked}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {isHead && hasToken && (
+            <div>
+              <div style={{ fontSize: 11.5, fontWeight: 800, color: 'var(--ink-3)', textTransform: 'uppercase', letterSpacing: '.05em', marginBottom: 6 }}>
+                Payout UPI ID
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--ink-3)', marginBottom: 8 }}>
+                Used by the admin to settle your family's profits via UPI.
+              </div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <div style={{ ...inputBox, flex: 1 }}>
+                  <Icon name="wallet" size={15} color="var(--ink-3)" style={{ flexShrink: 0 }} />
+                  <input value={upi} onChange={e => { setUpi(e.target.value); setUpiErr(''); setUpiMsg(''); }}
+                    onKeyDown={e => e.key === 'Enter' && saveUpi()}
+                    placeholder="name@okicici" autoCapitalize="none" autoCorrect="off" spellCheck={false}
+                    style={{ border: 'none', outline: 'none', background: 'transparent', fontSize: 13.5, fontWeight: 600, color: 'var(--ink)', width: '100%' }} />
+                </div>
+                <Button variant="primary" size="sm" onClick={saveUpi} disabled={upiSaving}>
+                  {upiSaving ? 'Saving…' : 'Save'}
+                </Button>
+              </div>
+              {upiErr && <div style={{ color: 'var(--loss)', fontSize: 12, fontWeight: 600, marginTop: 6 }}>{upiErr}</div>}
+              {upiMsg && <div style={{ color: 'var(--profit)', fontSize: 12, fontWeight: 600, marginTop: 6 }}>{upiMsg}</div>}
+            </div>
+          )}
+
+          {hasToken && (
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+                <span style={{ fontSize: 11.5, fontWeight: 800, color: 'var(--ink-3)', textTransform: 'uppercase', letterSpacing: '.05em' }}>Change PIN</span>
+                <button onClick={() => setShowPins(v => !v)} style={{ border: 'none', background: 'none', color: 'var(--ink-3)', fontSize: 11.5, fontWeight: 700, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4, padding: 0 }}>
+                  <Icon name={showPins ? 'eyeOff' : 'eye'} size={13} /> {showPins ? 'Hide' : 'Show'}
+                </button>
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={inputBox}>
+                  <input value={oldPin} onChange={onPinInput(setOldPin)} type={showPins ? 'text' : 'password'} inputMode="numeric" maxLength={6}
+                    placeholder="Current PIN" aria-label="Current PIN"
+                    style={{ border: 'none', outline: 'none', background: 'transparent', fontSize: 14, fontWeight: 700, letterSpacing: '.18em', color: 'var(--ink)', width: '100%' }} />
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                  <div style={inputBox}>
+                    <input value={newPin} onChange={onPinInput(setNewPin)} type={showPins ? 'text' : 'password'} inputMode="numeric" maxLength={6}
+                      placeholder="New PIN" aria-label="New PIN"
+                      style={{ border: 'none', outline: 'none', background: 'transparent', fontSize: 14, fontWeight: 700, letterSpacing: '.18em', color: 'var(--ink)', width: '100%' }} />
+                  </div>
+                  <div style={inputBox}>
+                    <input value={newPin2} onChange={onPinInput(setNewPin2)} onKeyDown={e => e.key === 'Enter' && savePin()}
+                      type={showPins ? 'text' : 'password'} inputMode="numeric" maxLength={6}
+                      placeholder="Confirm PIN" aria-label="Confirm new PIN"
+                      style={{ border: 'none', outline: 'none', background: 'transparent', fontSize: 14, fontWeight: 700, letterSpacing: '.18em', color: 'var(--ink)', width: '100%' }} />
+                  </div>
+                </div>
+                {pinErr && <div style={{ color: 'var(--loss)', fontSize: 12, fontWeight: 600 }}>{pinErr}</div>}
+                {pinMsg && <div style={{ color: 'var(--profit)', fontSize: 12, fontWeight: 600 }}>{pinMsg}</div>}
+                <div>
+                  <Button variant="ghost" size="sm" onClick={savePin} disabled={pinSaving}>
+                    {pinSaving ? 'Updating PIN…' : 'Update PIN'}
+                  </Button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {hasToken && (
+            <div style={{ borderTop: '1px solid var(--border)', paddingTop: 14 }}>
+              <div style={{ fontSize: 11.5, fontWeight: 800, color: 'var(--ink-3)', textTransform: 'uppercase', letterSpacing: '.05em', marginBottom: 6 }}>
+                Signed-in devices
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--ink-3)', marginBottom: 10 }}>
+                Your device stays signed in for 90 days. Sign out everywhere if you used a shared phone.
+              </div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <Button variant="ghost" size="sm" onClick={() => revokeDevices(true)} disabled={devBusy}>Sign out other devices</Button>
+                <Button variant="ghost" size="sm" onClick={() => revokeDevices(false)} disabled={devBusy} style={{ color: 'var(--loss)' }}>Sign out all devices</Button>
+              </div>
+              {devErr && <div style={{ color: 'var(--loss)', fontSize: 12, fontWeight: 600, marginTop: 6 }}>{devErr}</div>}
+              {devMsg && <div style={{ color: 'var(--profit)', fontSize: 12, fontWeight: 600, marginTop: 6 }}>{devMsg}</div>}
+            </div>
+          )}
+        </div>
+      </div>
     </div>
   );
 }
@@ -573,11 +1214,14 @@ function MemberIpoDetailModal({ ipoRow, session, cacheRef, onClose }) {
   );
 }
 
-function MemberLogin({ ipo, onLogin, expired, applyMode }) {
+function MemberLogin({ ipo, onLogin, expired, applyMode, onSwitchToAdmin }) {
   const [step,    setStep]    = useState('pan');   // 'pan' | 'create' (first login: choose a PIN) | 'enter'
-  const [pan,     setPan]     = useState('');
+  const [pan,     setPan]     = useState(() => {
+    try { return localStorage.getItem(MEMBER_LAST_PAN_KEY) || ''; } catch (e) { return ''; }
+  });
   const [pin,     setPin]     = useState('');
   const [pin2,    setPin2]    = useState('');
+  const [showPin, setShowPin] = useState(false);
   const [loading, setLoading] = useState(false);
   const [err,     setErr]     = useState('');
 
@@ -586,6 +1230,7 @@ function MemberLogin({ ipo, onLogin, expired, applyMode }) {
   const pinOk = /^[0-9]{4,6}$/.test(pin);
 
   const finish = (res) => {
+    try { localStorage.setItem(MEMBER_LAST_PAN_KEY, clean); } catch (e) {}
     // Token sessions don't keep the PAN on the device; the pre-028 fallback
     // has nothing else to identify the member with.
     const base = { memberId: res.member_id, name: res.name, holder: res.login_holder || '', isHead: !!res.is_head, pans: res.pans || [] };
@@ -675,6 +1320,12 @@ function MemberLogin({ ipo, onLogin, expired, applyMode }) {
               onKeyDown={e => e.key === 'Enter' && submit()}
               placeholder="ABCDE1234F" autoCapitalize="characters" autoCorrect="off" spellCheck={false} aria-label="PAN number"
               style={{ border: 'none', outline: 'none', fontSize: 15, fontWeight: 700, letterSpacing: '.06em', width: '100%', background: 'transparent', color: 'var(--ink)', textTransform: 'uppercase' }} />
+            {pan && (
+              <button onClick={() => { setPan(''); setErr(''); try { localStorage.removeItem(MEMBER_LAST_PAN_KEY); } catch (e) {} }}
+                aria-label="Clear PAN" style={{ border: 'none', background: 'none', padding: 0, cursor: 'pointer', color: 'var(--ink-3)', display: 'grid', placeItems: 'center' }}>
+                <Icon name="x" size={15} />
+              </button>
+            )}
           </div>
         </>
       )}
@@ -696,8 +1347,12 @@ function MemberLogin({ ipo, onLogin, expired, applyMode }) {
           <div style={{ ...boxSt(pinOk), marginBottom: step === 'create' ? 14 : (err ? 10 : 20) }}>
             <Icon name="lock" size={16} color="var(--ink-2)" style={{ flexShrink: 0 }} />
             <input value={pin} onChange={onPin(setPin)} onKeyDown={e => e.key === 'Enter' && submit()} autoFocus
-              type="password" inputMode="numeric" autoComplete={step === 'create' ? 'new-password' : 'current-password'} maxLength={6} aria-label={step === 'create' ? 'New PIN' : 'PIN'}
+              type={showPin ? 'text' : 'password'} inputMode="numeric" autoComplete={step === 'create' ? 'new-password' : 'current-password'} maxLength={6} aria-label={step === 'create' ? 'New PIN' : 'PIN'}
               placeholder="••••" style={pinInputSt} />
+            <button onClick={() => setShowPin(v => !v)} aria-label={showPin ? 'Hide PIN' : 'Show PIN'}
+              style={{ border: 'none', background: 'none', padding: 0, cursor: 'pointer', color: 'var(--ink-3)', display: 'grid', placeItems: 'center' }}>
+              <Icon name={showPin ? 'eyeOff' : 'eye'} size={16} />
+            </button>
           </div>
           {step === 'create' && (
             <>
@@ -705,7 +1360,7 @@ function MemberLogin({ ipo, onLogin, expired, applyMode }) {
               <div style={{ ...boxSt(pinOk && pin === pin2), marginBottom: err ? 10 : 20 }}>
                 <Icon name="lock" size={16} color="var(--ink-2)" style={{ flexShrink: 0 }} />
                 <input value={pin2} onChange={onPin(setPin2)} onKeyDown={e => e.key === 'Enter' && submit()}
-                  type="password" inputMode="numeric" autoComplete="new-password" maxLength={6} aria-label="Confirm PIN"
+                  type={showPin ? 'text' : 'password'} inputMode="numeric" autoComplete="new-password" maxLength={6} aria-label="Confirm PIN"
                   placeholder="••••" style={pinInputSt} />
               </div>
             </>
@@ -722,11 +1377,18 @@ function MemberLogin({ ipo, onLogin, expired, applyMode }) {
       <div style={{ fontSize: 11.5, color: 'var(--ink-4, var(--ink-3))', textAlign: 'center', marginTop: 14 }}>
         {step === 'pan' ? 'Only PANs the admin has registered can log in.' : 'You stay logged in on this device until you log out.'}
       </div>
+      {onSwitchToAdmin && (
+        <div style={{ textAlign: 'center', marginTop: 10 }}>
+          <button onClick={onSwitchToAdmin} style={{ border: 'none', background: 'none', color: 'var(--ink-3)', fontSize: 12, fontWeight: 700, cursor: 'pointer', textDecoration: 'underline', textUnderlineOffset: 3 }}>
+            Are you the pool admin? Sign in here
+          </button>
+        </div>
+      )}
     </Card>
   );
 }
 
-function MemberApply({ ipo, ipoId, session, appsPromise, gridPromise }) {
+function MemberApply({ ipo, ipoId, session, appsPromise, gridPromise, onSubmitted }) {
   const isSME = ipo && ipo.type === 'SME';
   const pans  = session.pans || [];
   const f = (n, o) => (window.fmtINR ? window.fmtINR(n, o) : '₹' + (n || 0));
@@ -801,6 +1463,7 @@ function MemberApply({ ipo, ipoId, session, appsPromise, gridPromise }) {
       }));
       const res = await window.MemberAPI.submitApplications(session, ipo.id, payload);
       setDone({ count: (res && res.count) || payload.length, updated: hasExisting });
+      if (onSubmitted) onSubmitted();
     } catch (e) {
       setErr(e.message || 'Could not save your application. Please try again.');
     }

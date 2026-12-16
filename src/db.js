@@ -2877,6 +2877,33 @@ window.MemberAPI = {
   ipoDetail: async function (auth, ipoId) {
     return memberCall(auth, 'member_ipo_detail_t', 'member_ipo_detail', { p_ipo_id: ipoId });
   },
+  changePin: async function (auth, oldPin, newPin) {
+    if (!auth || !auth.token) throw new Error('Sign in with your PIN to change it.');
+    try {
+      return await memberCall(auth, 'member_change_pin_t', null, { p_old_pin: oldPin, p_new_pin: newPin });
+    } catch (e) {
+      if (memberFnMissing(e)) throw new Error('PIN change requires the latest database update (migration 033).');
+      throw e;
+    }
+  },
+  updateUpi: async function (auth, upiId) {
+    if (!auth || !auth.token) throw new Error('Sign in with your PIN to update your UPI ID.');
+    try {
+      return await memberCall(auth, 'member_update_upi_t', null, { p_upi_id: upiId || null });
+    } catch (e) {
+      if (memberFnMissing(e)) throw new Error('UPI update requires the latest database update (migration 033).');
+      throw e;
+    }
+  },
+  logoutAll: async function (auth, keepCurrent) {
+    if (!auth || !auth.token) throw new Error('Sign in with your PIN to manage sessions.');
+    try {
+      return await memberCall(auth, 'member_logout_all_t', null, { p_keep_current: !!keepCurrent });
+    } catch (e) {
+      if (memberFnMissing(e)) throw new Error('Device sign-out requires the latest database update (migration 033).');
+      throw e;
+    }
+  },
 };
 window.memberFnMissing = memberFnMissing;
 window.memberSessionDead = memberSessionDead;

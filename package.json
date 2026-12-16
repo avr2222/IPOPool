@@ -5,7 +5,7 @@
   "description": "Group IPO pooling PWA. Build-time only: the app itself is static (no bundler/runtime deps) — this just precompiles the browser JSX so Babel doesn't run in the browser.",
   "scripts": {
     "build": "node build.js",
-    "test": "node test/poolmath.test.js"
+    "test": "node test/poolmath.test.js && node test/member.test.js"
   },
   "devDependencies": {
     "@babel/core": "^7.26.0",
