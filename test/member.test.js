@@ -345,6 +345,22 @@ async function run() {
     if (applyRow) applyRow.props.onClick();
     check('Clicking Open IPO row invokes onOpenApply', openedApply && openedApply.id === 'open1');
 
+    // Default IPO view shows only allotted / P&L rows and hides zero/not-allotted behind a toggle
+    const defTbody = collectText(findNodes(summaryTree, n => n.tag === 'tbody')[0]);
+    check('Default Your IPOs view shows allotted/P&L rows and hides not-allotted/zero rows',
+      /Alpha/.test(defTbody) && /Gamma/.test(defTbody) && /Epsilon/.test(defTbody)
+      && !/Delta/.test(defTbody) && !/Zeta/.test(defTbody) && !/Eta/.test(defTbody),
+      defTbody);
+
+    const notAllotBtn = findNodes(summaryTree, n => n.tag === 'button' && /Not allotted \(3\)/.test(collectText(n)))[0];
+    check('Not allotted (N) filter chip appears with hidden count', !!notAllotBtn);
+    notAllotBtn.props.onClick();
+    const notAllotTree = renderNode(React.createElement(MemberSummary, { session, refreshNonce: 0 }));
+    const notAllotTbody = collectText(findNodes(notAllotTree, n => n.tag === 'tbody')[0]);
+    check('Clicking Not allotted reveals zero/not-allotted IPOs only',
+      /Delta/.test(notAllotTbody) && /Zeta/.test(notAllotTbody) && !/Alpha/.test(notAllotTbody),
+      notAllotTbody);
+
     // Filter chips appear for >5 IPOs and filter table rows accurately
     const searchInputs = findNodes(summaryTree, n => n.tag === 'input' && n.props['aria-label'] === 'Search IPOs');
     const pendingFilterBtns = findNodes(summaryTree, n => n.tag === 'button' && collectText(n).trim() === 'Pending payout');

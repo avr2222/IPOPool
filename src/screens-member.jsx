@@ -331,7 +331,7 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
   const [refreshing, setRefreshing] = useState(false);
   const [err,        setErr]        = useState('');
   const [ipoQuery,   setIpoQuery]   = useState('');
-  const [ipoFilter,  setIpoFilter]  = useState('all'); // 'all' | 'allotted' | 'pending' | 'paid' | 'awaiting'
+  const [ipoFilter,  setIpoFilter]  = useState('impact'); // 'impact' | 'none' | 'all' | 'pending' | 'paid'
   const [showAllPayouts, setShowAllPayouts] = useState(false);
   // Every hook must run on every render, before any early return below —
   // otherwise the count changes once loading flips false and React throws
@@ -428,12 +428,16 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
     { key: 'profit',        label: 'Profit',   align: 'right', get: p => p.profit || 0, defDir: 'desc' },
     { key: 'settle_status', label: 'Status',   align: 'right', get: p => p.settle_status || '' },
   ];
+  const hasImpact = p => (p.allotted > 0) || (p.profit !== 0) || (p.settle_status && p.settle_status !== '-');
+  const activeCount   = ipos.filter(hasImpact).length;
+  const inactiveCount = ipos.length - activeCount;
+
   const qNorm = ipoQuery.trim().toLowerCase();
   const filteredIpos = ipos.filter(p => {
-    if (ipoFilter === 'allotted' && !(p.allotted > 0)) return false;
+    if (ipoFilter === 'impact' && !hasImpact(p)) return false;
+    if (ipoFilter === 'none' && hasImpact(p)) return false;
     if (ipoFilter === 'pending' && p.settle_status !== 'pending' && p.settle_status !== 'partly') return false;
     if (ipoFilter === 'paid' && p.settle_status !== 'paid') return false;
-    if (ipoFilter === 'awaiting' && p.settle_status !== 'awaiting' && p.allot_state !== 'pending') return false;
     if (qNorm && !String(p.name || '').toLowerCase().includes(qNorm) && !String(p.short || '').toLowerCase().includes(qNorm)) return false;
     return true;
   });
@@ -446,7 +450,10 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
   const paidProfit     = d.paid_profit || 0;
   const pendingProfit  = d.pending_profit || 0;
   const familyPans     = d.pans || null;   // only present for the family head (migration 011)
-  const showIpoTools   = ipos.length > 5;
+  const showIpoSearch  = ipos.length > 5;
+  const showIpoChips   = inactiveCount > 0 || ipos.length > 5;
+  const hasPendingSettle = ipos.some(p => p.settle_status === 'pending' || p.settle_status === 'partly');
+  const hasPaidSettle    = ipos.some(p => p.settle_status === 'paid');
   const visiblePayouts = showAllPayouts ? payouts : payouts.slice(0, 6);
 
   return (
@@ -603,39 +610,46 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
       <Card pad={0}>
         <div style={{ padding: '14px 16px', borderBottom: '1px solid var(--border)' }}>
           <div style={{ fontSize: 14, fontWeight: 800 }}>{isFamily ? 'Your IPOs' : 'Your applications'}</div>
-          <div style={{ fontSize: 11.5, color: 'var(--ink-3)', marginTop: 2 }}>Tap any IPO to view PAN status, funding &amp; individual profit</div>
-          {showIpoTools && (
+          <div style={{ fontSize: 11.5, color: 'var(--ink-3)', marginTop: 2 }}>
+            {ipoFilter === 'impact' && inactiveCount > 0
+              ? 'Showing IPOs with allotment or profit/loss · tap any row for details'
+              : 'Tap any IPO to view PAN status, funding & individual profit'}
+          </div>
+          {(showIpoSearch || showIpoChips) && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 11 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, border: '1px solid var(--border-strong)', borderRadius: 'var(--r-sm)', padding: '7px 10px', background: 'var(--surface-2)' }}>
-                <Icon name="search" size={14} color="var(--ink-3)" style={{ flexShrink: 0 }} />
-                <input value={ipoQuery} onChange={e => setIpoQuery(e.target.value)}
-                  placeholder="Search IPO…" aria-label="Search IPOs"
-                  style={{ border: 'none', outline: 'none', background: 'transparent', fontSize: 12.5, fontWeight: 600, color: 'var(--ink)', width: '100%' }} />
-                {ipoQuery && (
-                  <button onClick={() => setIpoQuery('')} style={{ border: 'none', background: 'none', padding: 0, cursor: 'pointer', color: 'var(--ink-3)', display: 'grid', placeItems: 'center' }}>
-                    <Icon name="x" size={13} />
-                  </button>
-                )}
-              </div>
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                {[
-                  ['all', 'All'],
-                  ['allotted', 'Allotted'],
-                  ['pending', 'Pending payout'],
-                  ['paid', 'Paid'],
-                  ['awaiting', 'Awaiting'],
-                ].map(([k, lbl]) => {
-                  const active = ipoFilter === k;
-                  return (
-                    <button key={k} onClick={() => setIpoFilter(k)} style={{
-                      border: '1px solid', borderColor: active ? 'var(--brand)' : 'var(--border)',
-                      background: active ? 'var(--brand-tint)' : 'var(--surface)',
-                      color: active ? 'var(--brand)' : 'var(--ink-3)',
-                      borderRadius: 999, padding: '3px 10px', fontSize: 11, fontWeight: 700, cursor: 'pointer',
-                    }}>{lbl}</button>
-                  );
-                })}
-              </div>
+              {showIpoSearch && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, border: '1px solid var(--border-strong)', borderRadius: 'var(--r-sm)', padding: '7px 10px', background: 'var(--surface-2)' }}>
+                  <Icon name="search" size={14} color="var(--ink-3)" style={{ flexShrink: 0 }} />
+                  <input value={ipoQuery} onChange={e => setIpoQuery(e.target.value)}
+                    placeholder="Search IPO…" aria-label="Search IPOs"
+                    style={{ border: 'none', outline: 'none', background: 'transparent', fontSize: 12.5, fontWeight: 600, color: 'var(--ink)', width: '100%' }} />
+                  {ipoQuery && (
+                    <button onClick={() => setIpoQuery('')} style={{ border: 'none', background: 'none', padding: 0, cursor: 'pointer', color: 'var(--ink-3)', display: 'grid', placeItems: 'center' }}>
+                      <Icon name="x" size={13} />
+                    </button>
+                  )}
+                </div>
+              )}
+              {showIpoChips && (
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  {[
+                    ['impact', `Allotted / P&L (${activeCount})`],
+                    ...(inactiveCount > 0 ? [['none', `Not allotted (${inactiveCount})`], ['all', `All (${ipos.length})`]] : []),
+                    ...(hasPendingSettle ? [['pending', 'Pending payout']] : []),
+                    ...(hasPaidSettle ? [['paid', 'Paid']] : []),
+                  ].map(([k, lbl]) => {
+                    const active = ipoFilter === k;
+                    return (
+                      <button key={k} onClick={() => setIpoFilter(k)} style={{
+                        border: '1px solid', borderColor: active ? 'var(--brand)' : 'var(--border)',
+                        background: active ? 'var(--brand-tint)' : 'var(--surface)',
+                        color: active ? 'var(--brand)' : 'var(--ink-3)',
+                        borderRadius: 999, padding: '3px 10px', fontSize: 11, fontWeight: 700, cursor: 'pointer',
+                      }}>{lbl}</button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -668,13 +682,32 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
               {sortedIpos.length === 0 && (
                 <tr style={{ borderTop: '1px solid var(--border)' }}>
                   <td colSpan={cols.length} style={{ padding: '18px', textAlign: 'center', color: 'var(--ink-3)', fontSize: 13 }}>
-                    {ipos.length === 0 ? 'No applications yet.' : 'No IPOs match this filter.'}
+                    {ipos.length === 0 ? 'No applications yet.' : (
+                      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
+                        <span>{ipoFilter === 'impact' ? 'No allotted or profit/loss IPOs yet.' : 'No IPOs match this filter.'}</span>
+                        {inactiveCount > 0 && ipoFilter !== 'all' && (
+                          <Button variant="ghost" size="sm" onClick={() => { setIpoQuery(''); setIpoFilter(qNorm ? 'all' : 'none'); }}>
+                            {qNorm ? `Search all ${ipos.length} IPOs` : `Show ${inactiveCount} not-allotted IPO${inactiveCount === 1 ? '' : 's'}`}
+                          </Button>
+                        )}
+                      </div>
+                    )}
                   </td>
                 </tr>
               )}
             </tbody>
           </table>
         </div>
+        {ipoFilter === 'impact' && inactiveCount > 0 && !qNorm && sortedIpos.length > 0 && (
+          <button onClick={() => setIpoFilter('none')} style={{
+            width: '100%', border: 'none', borderTop: '1px solid var(--border)', background: 'var(--surface-2)',
+            padding: '10px 16px', fontSize: 12, fontWeight: 700, color: 'var(--ink-3)', cursor: 'pointer',
+            display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+          }}>
+            <span>{inactiveCount} not-allotted / ₹0 IPO{inactiveCount === 1 ? '' : 's'} hidden</span>
+            <span style={{ color: 'var(--brand)' }}>View not allotted ›</span>
+          </button>
+        )}
       </Card>
 
       {payouts.length > 0 && (
