@@ -10,6 +10,26 @@
 -- Strictly scoped to my_pans (family PANs for head, login PAN only for
 -- sub-member). Never returns unmasked PANs of other members or unrelated apps.
 
+-- Ensure optional columns from earlier feature migrations exist so this
+-- function never fails with 42703 (missing field on v_pool / v_ipo / pan_accounts).
+ALTER TABLE allotments   ADD COLUMN IF NOT EXISTS sell_price NUMERIC;
+ALTER TABLE profit_pools ADD COLUMN IF NOT EXISTS stcg_rate  NUMERIC;
+ALTER TABLE profit_pools ADD COLUMN IF NOT EXISTS brokerage  NUMERIC;
+ALTER TABLE profit_pools ADD COLUMN IF NOT EXISTS bonus_rate NUMERIC;
+ALTER TABLE pan_accounts ADD COLUMN IF NOT EXISTS lot_split_opt_out BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE ipos         ADD COLUMN IF NOT EXISTS retail_lots INTEGER;
+ALTER TABLE ipos         ADD COLUMN IF NOT EXISTS shni_lots   INTEGER;
+ALTER TABLE applications ADD COLUMN IF NOT EXISTS funding_mode TEXT;
+CREATE TABLE IF NOT EXISTS application_contributors (
+  id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  application_id UUID NOT NULL REFERENCES applications(id) ON DELETE CASCADE,
+  member_id      UUID NOT NULL REFERENCES members(id)      ON DELETE CASCADE,
+  pan_id         UUID REFERENCES pan_accounts(id)          ON DELETE CASCADE,
+  amount         NUMERIC,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+ALTER TABLE application_contributors ADD COLUMN IF NOT EXISTS pan_id UUID REFERENCES pan_accounts(id) ON DELETE CASCADE;
+
 CREATE OR REPLACE FUNCTION member_ipo_detail(p_login_pan text, p_ipo_id uuid)
 RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
