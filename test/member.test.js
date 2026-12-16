@@ -466,6 +466,73 @@ async function run() {
     check('MemberLogin admin sign-in link calls onSwitchToAdmin', switched);
   }
 
+  // ── 4. Admin Dashboard & SVG charts (build/admin.js) ──────────────────────
+  section('Admin Dashboard & charts layout');
+  {
+    const env = makeEnv('#/');
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'build', 'admin.js'), 'utf8'), env.win, { filename: 'build/admin.js' });
+    const { Dashboard, AreaChart, BarChart, Donut, fmtINR } = env.win;
+    const { React, renderNode, collectText, findNodes } = env.rt;
+
+    env.win.DB = {
+      fmtINR,
+      pools: [],
+      settlements: [],
+      ipo: (id) => (env.win.DB.ipos || []).find(p => p.id === id),
+      kpis: {
+        applied: 76, allotments: 33, allotRate: 43.4, invested: 2627000, profit: 884000,
+        roi: 33.6, grossProfit: 1106000, taxSetAside: 222000, xirr: 0.157, pending: 0, pendingAmount: 0,
+      },
+      monthlyProfit: [
+        { m: 'Jul', v: 300000 }, { m: 'Aug', v: 240000 }, { m: 'Sep', v: 80000 },
+        { m: 'Oct', v: 180000 }, { m: 'Nov', v: -45000 }, { m: 'Dec', v: 120000 },
+      ],
+      smeVsMain: { sme: 563000, mainboard: 321000 },
+      allotHistory: [
+        { m: 'Jul', applied: 120, allot: 4 }, { m: 'Nov', applied: 160, allot: 22 },
+      ],
+      categoryStats: [
+        { cat: 'SME', ipos: 5, applied: 44, allotted: 2, allotRate: 4.5, gross: 495000, net: 444000 },
+        { cat: 'Retail', ipos: 71, applied: 853, allotted: 28, allotRate: 3.3, gross: 239000, net: 179000 },
+      ],
+      profitByIpo: Array.from({ length: 10 }, (_, i) => ({
+        id: 'i' + i, short: 'IPO' + i, name: 'IPO ' + i, type: 'Mainboard',
+        applied: 20, allotted: 1, gross: 10000, net: 8000 - i * 100, month: '2026-11',
+      })),
+      memberProfits: [
+        { id: 'm1', name: 'Ashok', pans: 4, iposApplied: 50, profit: 118458, avatarHue: 120, you: false },
+        { id: 'm2', name: 'Venkat', pans: 3, iposApplied: 50, profit: 112200, avatarHue: 200, you: true },
+      ],
+      panProfits: [
+        { id: 'p1', holder: 'Ashok Self', memberName: 'Ashok', apps: 50, profit: 101695, avatarHue: 120, you: false },
+      ],
+    };
+    env.win.DB.ipos = env.win.DB.profitByIpo.map((p, i) => ({
+      id: p.id, short: p.short, sector: 'Tech', type: p.type, status: 'Listed', listDate: `2026-11-${String(10 + i).padStart(2, '0')}`,
+    }));
+
+    const areaTree = renderNode(React.createElement(AreaChart, { data: env.win.DB.monthlyProfit, fmt: v => fmtINR(v, { compact: true }) }));
+    const zeroLines = findNodes(areaTree, n => n.tag === 'line' && n.props.stroke === 'var(--border-strong)');
+    check('AreaChart draws zero reference line when negative months exist', zeroLines.length === 1);
+
+    const barTree = renderNode(React.createElement(BarChart, { data: env.win.DB.allotHistory, keys: ['applied', 'allot'], colors: ['var(--border-strong)', 'var(--brand)'] }));
+    check('BarChart renders numeric labels above bars cleanly', /160/.test(collectText(barTree)) && /22/.test(collectText(barTree)));
+
+    const dashTree = renderNode(React.createElement(Dashboard, { navigate: () => {}, tweaks: { dashLayout: 'kpi' } }));
+    const kpiGrid = findNodes(dashTree, n => n.tag === 'div' && n.props.className === 'kpi-grid')[0];
+    check('Dashboard KPI grid uses 4 columns on desktop instead of cramped 8',
+      kpiGrid && kpiGrid.props.style.gridTemplateColumns === 'repeat(4,1fr)',
+      kpiGrid && kpiGrid.props.style.gridTemplateColumns);
+
+    const dashTxt = collectText(dashTree);
+    check('Dashboard renders Search Profit by IPO, Recent IPO activity (newest IPO9 first), and side-by-side Leaderboards',
+      /Profit by IPO/.test(dashTxt)
+      && /Recent IPO activity/.test(dashTxt)
+      && /IPO9/.test(dashTxt)
+      && /Member leaderboard/.test(dashTxt)
+      && /PAN leaderboard/.test(dashTxt));
+  }
+
   console.log('\n' + (failures ? failures + ' FAILURE(S)' : 'all member portal checks hold'));
   process.exit(failures ? 1 : 0);
 }

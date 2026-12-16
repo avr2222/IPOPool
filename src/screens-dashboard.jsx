@@ -109,9 +109,15 @@ function ProfitByIpoCard({ D, navigate, f }) {
   ];
   const [sort, onSort] = useSortState('net', 'desc');
   const [expanded, setExpanded] = useState(false);
+  const [query, setQuery] = useState('');
   const IPO_LIMIT = 8;
-  const allRows = useMemo(() => sortRows(D.profitByIpo || [], sort, cols), [D.profitByIpo, sort]);
-  const rows = limitRows(allRows, IPO_LIMIT, expanded);
+  const qNorm = query.trim().toLowerCase();
+  const baseRows = useMemo(() => {
+    const src = D.profitByIpo || [];
+    return qNorm ? src.filter(p => String(p.short || '').toLowerCase().includes(qNorm) || String(p.name || '').toLowerCase().includes(qNorm)) : src;
+  }, [D.profitByIpo, qNorm]);
+  const allRows = useMemo(() => sortRows(baseRows, sort, cols), [baseRows, sort]);
+  const rows = qNorm ? allRows : limitRows(allRows, IPO_LIMIT, expanded);
   const settledIpoIds = useMemo(
     () => new Set((D.pools || []).filter(pl => pl.status === 'Settled').map(pl => pl.ipo)),
     [D.pools]
@@ -122,9 +128,23 @@ function ProfitByIpoCard({ D, navigate, f }) {
 
   return (
     <Card pad={0}>
-      <div style={{ padding: '16px 18px', borderBottom: '1px solid var(--border)' }}>
-        <div style={{ fontSize: 14.5, fontWeight: 800 }}>Profit by IPO</div>
-        <div style={{ fontSize: 12.5, color: 'var(--ink-3)', marginTop: 2 }}>Net profit per IPO · Applied &amp; Allotted count PAN applications · tap a heading to sort</div>
+      <div style={{ padding: '16px 18px', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+        <div>
+          <div style={{ fontSize: 14.5, fontWeight: 800 }}>Profit by IPO</div>
+          <div style={{ fontSize: 12.5, color: 'var(--ink-3)', marginTop: 2 }}>Net profit per IPO · Applied &amp; Allotted count PAN applications · tap a heading to sort</div>
+        </div>
+        {(D.profitByIpo || []).length > IPO_LIMIT && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 7, border: '1px solid var(--border-strong)', borderRadius: 'var(--r-sm)', padding: '6px 10px', background: 'var(--surface-2)', minWidth: 190 }}>
+            <Icon name="search" size={14} color="var(--ink-3)" style={{ flexShrink: 0 }} />
+            <input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search IPO…" aria-label="Search Profit by IPO"
+              style={{ border: 'none', outline: 'none', background: 'transparent', fontSize: 12.5, fontWeight: 600, color: 'var(--ink)', width: '100%' }} />
+            {query && (
+              <button onClick={() => setQuery('')} aria-label="Clear search" style={{ border: 'none', background: 'none', padding: 0, cursor: 'pointer', color: 'var(--ink-3)', display: 'grid', placeItems: 'center' }}>
+                <Icon name="x" size={13} />
+              </button>
+            )}
+          </div>
+        )}
       </div>
       <div style={{ overflowX: 'auto' }}>
         <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 640 }}>
@@ -149,7 +169,7 @@ function ProfitByIpoCard({ D, navigate, f }) {
                 <td className="num" style={{ padding: '12px 18px', textAlign: 'right', fontWeight: 700, color: p.net > 0 ? 'var(--profit)' : p.net < 0 ? 'var(--loss)' : 'var(--ink-3)' }}>{p.net !== 0 ? f(p.net, { compact: true }) : '—'}</td>
               </tr>
             ))}
-            {allRows.length > IPO_LIMIT && (
+            {!qNorm && allRows.length > IPO_LIMIT && (
               <tr style={{ borderTop: '1px solid var(--border)' }}>
                 <td colSpan={cols.length} style={{ padding: 0 }}>
                   <ShowAllToggle total={allRows.length} limit={IPO_LIMIT} expanded={expanded} onToggle={() => setExpanded(e => !e)} noun="IPOs" />
@@ -211,20 +231,20 @@ function CategoryCard({ D, f }) {
         <div style={{ padding: '26px 18px', textAlign: 'center', color: 'var(--ink-3)', fontSize: 13 }}>No applications yet.</div>
       ) : (
         <>
-          {/* Net profit per category — coloured meters */}
-          <div style={{ padding: '14px 18px', display: 'grid', gap: 10, borderBottom: '1px solid var(--border)' }}>
-            {(() => { const maxNet = Math.max(1, ...cats.map(c => c.net)); return cats.map(c => (
-              <div key={c.cat} style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                <div style={{ width: 58, flexShrink: 0 }}><Badge tone={CAT_TONE[c.cat] || 'neutral'}>{c.cat}</Badge></div>
-                <div style={{ flex: 1, minWidth: 0 }}><Meter value={c.net} max={maxNet} color={CAT_COLOR[c.cat] || 'var(--brand)'} style={{ height: 8 }} /></div>
-                <div className="num" style={{ width: 72, textAlign: 'right', fontSize: 13, fontWeight: 800, color: c.net > 0 ? 'var(--profit)' : c.net < 0 ? 'var(--loss)' : 'var(--ink-3)' }}>{c.net !== 0 ? f(c.net, { compact: true }) : '—'}</div>
-              </div>
-            )); })()}
-          </div>
-
-          {/* Applied vs allotted bars */}
-          <div style={{ padding: '14px 18px 4px' }}>
-            <BarChart data={barData} keys={['applied', 'allot']} colors={['var(--border-strong)', 'var(--brand)']} h={150} />
+          {/* Net profit meters + Applied vs allotted bars side-by-side on desktop */}
+          <div className="dash-charts-2" style={{ display: 'grid', gridTemplateColumns: '1fr 1.15fr', alignItems: 'center', borderBottom: '1px solid var(--border)' }}>
+            <div style={{ padding: '16px 18px', display: 'grid', gap: 12 }}>
+              {(() => { const maxNet = Math.max(1, ...cats.map(c => c.net)); return cats.map(c => (
+                <div key={c.cat} style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                  <div style={{ width: 58, flexShrink: 0 }}><Badge tone={CAT_TONE[c.cat] || 'neutral'}>{c.cat}</Badge></div>
+                  <div style={{ flex: 1, minWidth: 0 }}><Meter value={c.net} max={maxNet} color={CAT_COLOR[c.cat] || 'var(--brand)'} style={{ height: 8 }} /></div>
+                  <div className="num" style={{ width: 72, textAlign: 'right', fontSize: 13, fontWeight: 800, color: c.net > 0 ? 'var(--profit)' : c.net < 0 ? 'var(--loss)' : 'var(--ink-3)' }}>{c.net !== 0 ? f(c.net, { compact: true }) : '—'}</div>
+                </div>
+              )); })()}
+            </div>
+            <div style={{ padding: '14px 18px 8px' }}>
+              <BarChart data={barData} keys={['applied', 'allot']} colors={['var(--border-strong)', 'var(--brand)']} h={155} />
+            </div>
           </div>
 
           {/* Sortable report */}
@@ -281,7 +301,7 @@ function Dashboard({ navigate, tweaks }) {
     { icon: 'rupee',    label: 'Tax Set Aside',       value: f(D.kpis.taxSetAside, { compact: true }),      tone: 'warn',    nav: 'settings',
       delta: D.kpis.grossProfit > 0 ? { tone: 'neutral', label: Math.round(D.kpis.taxSetAside / D.kpis.grossProfit * 100) + '% of gross' } : undefined },
     { icon: 'spark',    label: 'Portfolio XIRR',      value: xirrLabel(D.kpis.xirr),                        tone: D.kpis.xirr == null ? 'neutral' : D.kpis.xirr >= 0 ? 'profit' : 'loss', nav: 'pooling' },
-    { icon: 'ledger',   label: 'Pending Settlements', value: D.kpis.pending,                                tone: 'warn',    nav: 'settlement',
+    { icon: 'ledger',   label: 'Pending Settlements', value: D.kpis.pending, tone: D.kpis.pending > 0 ? 'warn' : 'profit', nav: 'settlement',
       delta: D.kpis.pendingAmount > 0 ? { tone: 'warn', label: f(D.kpis.pendingAmount, { compact: true }) } : undefined },
   ];
 
@@ -322,7 +342,7 @@ function Dashboard({ navigate, tweaks }) {
   const SmeVsMain = (
     <ChartCard title="SME vs Mainboard" sub="Profit split by board">
       <div style={{ display: 'flex', alignItems: 'center', gap: 22 }}>
-        <Donut size={150} stroke={20}
+        <Donut size={162} stroke={18}
           segments={[{ v: D.smeVsMain.sme, color: 'var(--sme)' }, { v: D.smeVsMain.mainboard, color: 'var(--mainboard)' }]}
           centerLabel={f(D.smeVsMain.sme + D.smeVsMain.mainboard, { compact: true })} centerSub="net profit" />
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -350,13 +370,15 @@ function Dashboard({ navigate, tweaks }) {
   const ByCategory  = <CategoryCard D={D} f={f} />;
 
   // Recent activity = IPOs the pool actually applied to (any status), newest
-  // first. Built from D.profitByIpo so the Profit column uses the shared PoolMath
-  // net (matching the Profit by IPO table), then joined back to the full IPO for
-  // logo/sector/status. Null-dated IPOs sort last.
+  // first by exact IPO date (list/close/open), falling back to month.
   const recentActivity = (D.profitByIpo || [])
     .map(p => ({ ...p, ipo: D.ipo(p.id) }))
     .filter(r => r.ipo)
-    .sort((a, b) => String(b.month || '').localeCompare(String(a.month || '')))
+    .sort((a, b) => {
+      const da = String(a.ipo.listDate || a.ipo.closeDate || a.ipo.openDate || a.month || '');
+      const db = String(b.ipo.listDate || b.ipo.closeDate || b.ipo.openDate || b.month || '');
+      return db.localeCompare(da);
+    })
     .slice(0, 5);
 
   const RecentTable = (
@@ -439,7 +461,7 @@ function Dashboard({ navigate, tweaks }) {
   // (D.memberProfits, computed once in loadDB via PoolMath). Highlights the top
   // earner, then lists everyone with a relative profit bar.
   const memberRanks = (D.memberProfits || []).filter(m => m.profit > 0);
-  const BOARD_LIMIT = 10;
+  const BOARD_LIMIT = 5;
   const [showAllMembers, setShowAllMembers] = useState(false);
   const [showAllPans,    setShowAllPans]    = useState(false);
   const topProfit   = memberRanks.length ? memberRanks[0].profit : 0;
@@ -582,7 +604,7 @@ function Dashboard({ navigate, tweaks }) {
 
       {/* KPI grid */}
       {layout !== 'spotlight' && (
-        <div className="kpi-grid" style={{ display: 'grid', gridTemplateColumns: layout === 'compact' ? 'repeat(3,1fr)' : `repeat(${kpiCards.length},1fr)`, gap: 12 }}>
+        <div className="kpi-grid" style={{ display: 'grid', gridTemplateColumns: layout === 'compact' ? 'repeat(3,1fr)' : 'repeat(4,1fr)', gap: 12 }}>
           {kpiCards.map((k, i) => <KPICard key={i} {...k} onClick={k.nav ? () => navigate(k.nav) : undefined} />)}
         </div>
       )}
@@ -611,11 +633,12 @@ function Dashboard({ navigate, tweaks }) {
 
       {ProfitByIpo}
 
-      {MemberLeaderboard}
-
-      {PanLeaderboard}
-
       {RecentTable}
+
+      <div className="dash-charts-2" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 18, alignItems: 'start' }}>
+        {MemberLeaderboard}
+        {PanLeaderboard}
+      </div>
     </div>
   );
 }
