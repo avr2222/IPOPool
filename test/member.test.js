@@ -380,6 +380,27 @@ async function run() {
       && /Signed-in devices/.test(acctTxt),
       acctTxt.slice(0, 400));
 
+    // Clicking an IPO row opens MemberIpoDetailModal and surfaces server error detail + Retry
+    env.rt.reset();
+    env.setRpcHandler(async (name) => {
+      if (name === 'member_summary_t') return { data: sampleData, error: null };
+      if (name === 'member_ipo_detail_t') return { data: null, error: { code: 'XX000', message: 'boom detail' } };
+      return { data: null, error: null };
+    });
+    const detailSummaryTree = renderNode(React.createElement(MemberSummary, { session, refreshNonce: 0 }));
+    await env.rt.flushEffects();
+    const alphaRow = findNodes(detailSummaryTree, n => n.tag === 'tr' && typeof n.props.onClick === 'function' && /Alpha/.test(collectText(n)))[0];
+    alphaRow.props.onClick();
+    renderNode(React.createElement(MemberSummary, { session, refreshNonce: 0 }));
+    await env.rt.flushEffects();
+    const modalErrTree = renderNode(React.createElement(MemberSummary, { session, refreshNonce: 0 }));
+    const modalErrTxt = collectText(modalErrTree);
+    check('MemberIpoDetailModal shows Retry button and server error detail when ipoDetail fails',
+      /Could not load details for this IPO/.test(modalErrTxt)
+      && /boom detail/.test(modalErrTxt)
+      && /Retry/.test(modalErrTxt),
+      modalErrTxt.slice(0, 300));
+
     // Clicking Apply on Open IPO inside MemberPortal switches to MemberApply view with Back button
     env.setRpcHandler(async (name) => {
       if (name === 'my_ipo_applications_t') return { data: [{ pan_id: 'p1', category: 'Retail', lots: 1, allot_status: 'pending' }], error: null };

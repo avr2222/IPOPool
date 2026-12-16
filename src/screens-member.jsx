@@ -1025,11 +1025,13 @@ function MemberIpoDetailModal({ ipoRow, session, cacheRef, onClose }) {
   const [detail,  setDetail]  = useState(cached || null);
   const [loading, setLoading] = useState(!cached);
   const [err,     setErr]     = useState('');
+  const [errInfo, setErrInfo] = useState('');
+  const [retrySeq, setRetrySeq] = useState(0);
 
   useEffect(() => {
-    if (cached) { setDetail(cached); setLoading(false); return; }
+    if (cached && retrySeq === 0) { setDetail(cached); setLoading(false); return; }
     let alive = true;
-    setLoading(true); setErr('');
+    setLoading(true); setErr(''); setErrInfo('');
     window.MemberAPI.ipoDetail(session, ipoId)
       .then(d => {
         if (!alive) return;
@@ -1039,15 +1041,18 @@ function MemberIpoDetailModal({ ipoRow, session, cacheRef, onClose }) {
       })
       .catch(e => {
         if (!alive) return;
+        console.error('[IPOPool] ipoDetail failed', e);
         if (window.memberFnMissing && window.memberFnMissing(e)) {
           setErr('Detailed breakdown is not enabled on the server yet (run migration 032).');
         } else if (!e?.sessionExpired) {
           setErr('Could not load details for this IPO. Please try again.');
+          const info = [e && e.code, e && e.message, e && e.details].filter(Boolean).join(' · ');
+          if (info) setErrInfo(info);
         }
         setLoading(false);
       });
     return () => { alive = false; };
-  }, [ipoId, session.key]);
+  }, [ipoId, session.key, retrySeq]);
 
   const ipo = (detail && detail.ipo) || { name: ipoRow.name || ipoRow.short, type: ipoRow.type, finalized: false };
   const isSME = ipo.type === 'SME';
@@ -1087,7 +1092,15 @@ function MemberIpoDetailModal({ ipoRow, session, cacheRef, onClose }) {
           {loading ? (
             <div style={{ padding: '26px 12px', textAlign: 'center', color: 'var(--ink-3)', fontSize: 13.5 }}>Loading IPO details…</div>
           ) : err ? (
-            <div style={{ padding: '18px 12px', textAlign: 'center', color: 'var(--loss)', fontSize: 13, fontWeight: 600 }}>{err}</div>
+            <div style={{ padding: '18px 12px', textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
+              <div style={{ color: 'var(--loss)', fontSize: 13, fontWeight: 600 }}>{err}</div>
+              {errInfo && (
+                <div style={{ fontSize: 11.5, color: 'var(--ink-3)', fontFamily: 'monospace', wordBreak: 'break-word', background: 'var(--surface-2)', padding: '6px 10px', borderRadius: 6, maxWidth: '100%' }}>
+                  {errInfo}
+                </div>
+              )}
+              <Button variant="ghost" size="sm" icon="refresh" onClick={() => setRetrySeq(n => n + 1)}>Retry</Button>
+            </div>
           ) : (
             <>
               {/* Summary */}

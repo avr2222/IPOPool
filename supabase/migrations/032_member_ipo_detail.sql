@@ -105,7 +105,7 @@ BEGIN
   brok_raw AS (
     SELECT category, rn, cnt,
            CASE
-             WHEN sum_w > 0 THEN round(v_brok * w / sum_w)
+             WHEN sum_w > 0 THEN round(v_brok * w / nullif(sum_w, 0))
              ELSE floor(v_brok / greatest(cnt, 1))
            END AS raw_share
     FROM brok_elig
@@ -140,8 +140,8 @@ BEGIN
   cat_net AS (
     SELECT category, gross, total_cnt, brok_amt, stcg_amt, after_tax, bonus_total,
            (after_tax - bonus_total - brok_amt) AS net,
-           CASE WHEN total_cnt > 0 THEN floor((after_tax - bonus_total - brok_amt) / total_cnt) ELSE 0 END AS per_pan,
-           (after_tax - bonus_total - brok_amt) - (CASE WHEN total_cnt > 0 THEN floor((after_tax - bonus_total - brok_amt) / total_cnt) ELSE 0 END) * total_cnt AS rem
+           CASE WHEN total_cnt > 0 THEN floor((after_tax - bonus_total - brok_amt) / nullif(total_cnt, 0)) ELSE 0 END AS per_pan,
+           (after_tax - bonus_total - brok_amt) - (CASE WHEN total_cnt > 0 THEN floor((after_tax - bonus_total - brok_amt) / nullif(total_cnt, 0)) ELSE 0 END) * total_cnt AS rem
     FROM cat_math
   ),
   -- Per-PAN personal bonus (PoolMath.panBonuses)
@@ -156,7 +156,7 @@ BEGIN
   ),
   bonus_raw AS (
     SELECT app_id, category, bonus_total, rn, cnt,
-           round(bonus_total * gain / pos_gross) AS raw_b
+           round(bonus_total * gain / nullif(pos_gross, 0)) AS raw_b
     FROM bonus_elig
     WHERE pos_gross > 0
   ),
@@ -193,7 +193,7 @@ BEGIN
   ),
   sme_opted_out_carve AS (
     SELECT cn.category,
-           coalesce(sum(floor(cn.net / cn.total_cnt)), 0)::numeric AS carved
+           coalesce(sum(floor(cn.net / nullif(cn.total_cnt, 0))), 0)::numeric AS carved
     FROM cat_net cn
     JOIN ipo_apps ia ON ia.category = cn.category
     WHERE v_ipo.type = 'SME' AND cn.net > 0 AND ia.lot_opt_out
@@ -214,7 +214,7 @@ BEGIN
     SELECT cr.category,
            oi.app_id,
            cr.remaining,
-           floor(cr.remaining * (CASE WHEN sc.cap IS NULL THEN oi.lots ELSE least(oi.lots, sc.cap) END) / cr.total_w)::numeric AS base_part,
+           floor(cr.remaining * (CASE WHEN sc.cap IS NULL THEN oi.lots ELSE least(oi.lots, sc.cap) END) / nullif(cr.total_w, 0))::numeric AS base_part,
            row_number() OVER (PARTITION BY cr.category ORDER BY coalesce(oi.allot_id, oi.app_id)::text ASC) AS rn
     FROM sme_cat_rem cr
     JOIN sme_caps sc ON sc.category = cr.category
@@ -230,13 +230,13 @@ BEGIN
   sme_cat_parts AS (
     -- Negative/zero net splits equally within own category
     SELECT ia.app_id,
-           (floor(cn.net / cn.total_cnt) + CASE WHEN row_number() OVER (PARTITION BY cn.category ORDER BY coalesce(ia.allot_id, ia.app_id)::text ASC) <= (cn.net - floor(cn.net / cn.total_cnt) * cn.total_cnt) THEN 1 ELSE 0 END) AS part
+           (floor(cn.net / nullif(cn.total_cnt, 0)) + CASE WHEN row_number() OVER (PARTITION BY cn.category ORDER BY coalesce(ia.allot_id, ia.app_id)::text ASC) <= (cn.net - floor(cn.net / nullif(cn.total_cnt, 0)) * cn.total_cnt) THEN 1 ELSE 0 END) AS part
     FROM cat_net cn
     JOIN ipo_apps ia ON ia.category = cn.category
     WHERE v_ipo.type = 'SME' AND cn.net <= 0
     UNION ALL
     -- Positive net: opted-out PANs in own category take floor(P/N)
-    SELECT ia.app_id, floor(cn.net / cn.total_cnt) AS part
+    SELECT ia.app_id, floor(cn.net / nullif(cn.total_cnt, 0)) AS part
     FROM cat_net cn
     JOIN ipo_apps ia ON ia.category = cn.category
     WHERE v_ipo.type = 'SME' AND cn.net > 0 AND ia.lot_opt_out
@@ -302,8 +302,8 @@ BEGIN
   app_slices AS (
     -- Funded applications with positive total weight
     SELECT fw.app_id, fw.slice_pan_id, fw.slice_member_id,
-           (floor(fw.total_pool_share * fw.w / fw.total_w)
-            + CASE WHEN fw.rn <= (fw.total_pool_share - sum(floor(fw.total_pool_share * fw.w / fw.total_w)) OVER (PARTITION BY fw.app_id)) THEN 1 ELSE 0 END)::numeric AS slice_amt,
+           (floor(fw.total_pool_share * fw.w / nullif(fw.total_w, 0))
+            + CASE WHEN fw.rn <= (fw.total_pool_share - sum(floor(fw.total_pool_share * fw.w / nullif(fw.total_w, 0))) OVER (PARTITION BY fw.app_id)) THEN 1 ELSE 0 END)::numeric AS slice_amt,
            true AS is_funded
     FROM app_funder_weights fw
     WHERE fw.total_w > 0

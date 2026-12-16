@@ -2801,7 +2801,7 @@ window.buildApplyMessage = buildApplyMessage;
 // in the pre-028 fallback.
 function memberFnMissing(err) {
   var m = (err && err.message) || '';
-  return !!err && (err.code === 'PGRST202' || /could not find the function/i.test(m) || /function .* does not exist/i.test(m));
+  return !!err && (err.code === 'PGRST202' || err.code === '42883' || err.status === 404 || /could not find the function/i.test(m) || /function .* does not exist/i.test(m));
 }
 // The token is unknown/expired, the PAN was deactivated, or (after migration
 // 029) a pre-PIN session is calling a function it may no longer use. All mean
