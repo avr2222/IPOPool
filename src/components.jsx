@@ -291,11 +291,12 @@ function SortCaret({ dir }) {
 }
 
 // Sortable <th>. Drop into a <thead><tr> in place of a plain <th>.
-function SortTh({ col, sort, onSort, style = {} }) {
+function SortTh({ col, sort, onSort, style = {}, className = '' }) {
   const align = col.align || 'left';
   const active = sort && sort.key === col.key;
   return (
     <th
+      className={className}
       onClick={() => onSort(col.key, col.defDir)}
       title="Sort"
       style={{ cursor: 'pointer', userSelect: 'none', whiteSpace: 'nowrap', textAlign: align, fontWeight: 700, ...style }}>

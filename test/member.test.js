@@ -308,8 +308,8 @@ async function run() {
         { ipo_id: 'i2', name: 'Gamma SME', short: 'Gamma', type: 'SME', applied: 2, allotted: 1, profit: 12000, settle_status: 'paid' },
         { ipo_id: 'i3', name: 'Delta Motors', short: 'Delta', type: 'Mainboard', applied: 2, allotted: 0, profit: 0, settle_status: '-' },
         { ipo_id: 'i4', name: 'Epsilon Labs', short: 'Epsilon', type: 'Mainboard', applied: 2, allotted: 1, profit: 0, settle_status: 'awaiting' },
-        { ipo_id: 'i5', name: 'Zeta Power', short: 'Zeta', type: 'Mainboard', applied: 1, allotted: 0, profit: 0, settle_status: '-' },
-        { ipo_id: 'i6', name: 'Eta Infra', short: 'Eta', type: 'Mainboard', applied: 1, allotted: 0, profit: 0, settle_status: '-' },
+        { ipo_id: 'i5', name: 'Zeta Power', short: 'Zeta', type: 'Mainboard', applied: 1, allotted: 0, allot_state: 'pending', profit: 0, settle_status: '-' },
+        { ipo_id: 'i6', name: 'Eta Infra', short: 'Eta', type: 'Mainboard', applied: 1, allotted: 0, allot_state: 'not_allotted', profit: 0, settle_status: '-' },
       ],
       pans: [
         { pan_id: 'p1', holder: 'Venkat', relation: 'Self', pool_share: 8000, bonus: 0, total: 8000 },
@@ -317,7 +317,7 @@ async function run() {
       ],
     };
     const cacheKey = 'ipopool_member_summary_v2_' + session.memberId + '_head';
-    env.ls.setItem(cacheKey, JSON.stringify(sampleData));
+    env.ls.setItem(cacheKey, JSON.stringify({ _cachedAt: Date.now(), ...sampleData }));
 
     let openedApply = null;
     const summaryTree = renderNode(React.createElement(MemberSummary, {
@@ -328,11 +328,14 @@ async function run() {
       onRefresh: () => {},
     }));
     const txt = collectText(summaryTree);
-    check('SWR cached view renders Open & Upcoming IPOs, clean price band without leading dash, Pending payout, Received till date, and Settlement payouts',
+    check('SWR cached view renders Open & Upcoming IPOs, clean price band without leading dash, merged hit rate, Copy button, Pending payout, Received till date, and Settlement payouts',
       /Open & Upcoming IPOs/.test(txt)
       && /Acme Tech IPO/.test(txt)
       && /₹331/.test(txt)
       && !/₹\s*[–-]\s*331/.test(txt)
+      && /30% hit rate/.test(txt)
+      && /Updated just now/.test(txt)
+      && /Copy/.test(txt)
       && /Pending payout:/.test(txt)
       && /venkat@okicici/.test(txt)
       && /Received till date/.test(txt)
@@ -357,8 +360,8 @@ async function run() {
     notAllotBtn.props.onClick();
     const notAllotTree = renderNode(React.createElement(MemberSummary, { session, refreshNonce: 0 }));
     const notAllotTbody = collectText(findNodes(notAllotTree, n => n.tag === 'tbody')[0]);
-    check('Clicking Not allotted reveals zero/not-allotted IPOs only',
-      /Delta/.test(notAllotTbody) && /Zeta/.test(notAllotTbody) && !/Alpha/.test(notAllotTbody),
+    check('Clicking Not allotted reveals zero/not-allotted IPOs and distinguishes Applied pending rows',
+      /Delta/.test(notAllotTbody) && /Zeta/.test(notAllotTbody) && /Applied/.test(notAllotTbody) && !/Alpha/.test(notAllotTbody),
       notAllotTbody);
 
     // Filter chips appear for >5 IPOs and filter table rows accurately

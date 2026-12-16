@@ -209,7 +209,8 @@ function MemberPortal({ ipoId, dark, onToggleDark, onSwitchToAdmin }) {
                     <Icon name="chevL" size={15} /> Back to My profits
                   </button>
                   <MemberApply ipo={internalApplyIpo} ipoId={internalApplyIpo.id} session={session}
-                    onSubmitted={() => setRefreshNonce(n => n + 1)} />
+                    onSubmitted={() => setRefreshNonce(n => n + 1)}
+                    onDoneBack={() => setInternalApplyIpo(null)} />
                 </>
               )
               : (
@@ -318,6 +319,16 @@ function useMemberInstallPrompt() {
   };
 }
 
+function fmtUpdatedAgo(ts) {
+  if (!ts) return '';
+  const mins = Math.max(0, Math.floor((Date.now() - ts) / 60000));
+  if (mins < 1) return 'Updated just now';
+  if (mins < 60) return `Updated ${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `Updated ${hrs}h ago`;
+  return `Updated ${fmtShortDate(ts)}`;
+}
+
 function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange, onOpenApply, onOpenAccount, onRefresh }) {
   const cacheKey = useMemo(() => memberSummaryCacheKey(session), [session && session.key]);
   const [data, setData] = useState(() => {
@@ -327,12 +338,15 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
       return raw ? JSON.parse(raw) : null;
     } catch (e) { return null; }
   });
+  const [updatedAt,  setUpdatedAt]  = useState(() => (data && data._cachedAt) || null);
   const [loading,    setLoading]    = useState(!data);
   const [refreshing, setRefreshing] = useState(false);
   const [err,        setErr]        = useState('');
   const [ipoQuery,   setIpoQuery]   = useState('');
   const [ipoFilter,  setIpoFilter]  = useState('impact'); // 'impact' | 'none' | 'all' | 'pending' | 'paid'
+  const [showAllIpos,    setShowAllIpos]    = useState(false);
   const [showAllPayouts, setShowAllPayouts] = useState(false);
+  const [copiedFamily,   setCopiedFamily]   = useState(false);
   // Every hook must run on every render, before any early return below —
   // otherwise the count changes once loading flips false and React throws
   // "Rendered more hooks than during the previous render". useSortState is a
@@ -362,11 +376,13 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
     window.MemberAPI.summary(session)
       .then(d => {
         if (!alive) return;
+        const now = Date.now();
         const next = d || {};
         setData(next);
+        setUpdatedAt(now);
         if (onDataChange) onDataChange(next);
         if (cacheKey) {
-          try { localStorage.setItem(cacheKey, JSON.stringify(next)); } catch (e) {}
+          try { localStorage.setItem(cacheKey, JSON.stringify({ ...next, _cachedAt: now })); } catch (e) {}
         }
         detailCacheRef.current = {};
         setLoading(false);
@@ -413,8 +429,8 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
     '-':      { label: '—',         tone: 'neutral' },
   };
 
-  const Stat = ({ label, value, sub, tone }) => (
-    <Card pad={16} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+  const Stat = ({ label, value, sub, tone, wide }) => (
+    <Card pad={16} style={{ display: 'flex', flexDirection: 'column', gap: 4, gridColumn: wide ? '1 / -1' : undefined }}>
       <span style={{ fontSize: 12, color: 'var(--ink-3)', fontWeight: 600 }}>{label}</span>
       <span className="num" style={{ fontSize: 20, fontWeight: 800, color: tone || 'var(--ink)' }}>{value}</span>
       {sub && <span style={{ fontSize: 11, color: 'var(--ink-3)' }}>{sub}</span>}
@@ -423,8 +439,8 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
 
   const cols = [
     { key: 'short',         label: 'IPO',      align: 'left',  get: p => p.short || '' },
-    { key: 'applied',       label: 'Applied',  align: 'right', get: p => p.applied || 0, defDir: 'desc' },
-    { key: 'allotted',      label: 'Allotted', align: 'right', get: p => p.allotted || 0, defDir: 'desc' },
+    { key: 'applied',       label: 'Applied',  align: 'right', cls: 'member-hide-xs', get: p => p.applied || 0, defDir: 'desc' },
+    { key: 'allotted',      label: 'Allotted', align: 'right', cls: 'member-hide-xs', get: p => p.allotted || 0, defDir: 'desc' },
     { key: 'profit',        label: 'Profit',   align: 'right', get: p => p.profit || 0, defDir: 'desc' },
     { key: 'settle_status', label: 'Status',   align: 'right', get: p => p.settle_status || '' },
   ];
@@ -441,7 +457,9 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
     if (qNorm && !String(p.name || '').toLowerCase().includes(qNorm) && !String(p.short || '').toLowerCase().includes(qNorm)) return false;
     return true;
   });
-  const sortedIpos = sortRows(filteredIpos, iposSort, cols);
+  const sortedIpos   = sortRows(filteredIpos, iposSort, cols);
+  const visibleIpos  = (showAllIpos || !!qNorm) ? sortedIpos : sortedIpos.slice(0, 10);
+  const hasMoreIpos  = !qNorm && sortedIpos.length > 10;
 
   // Pool share alone -- total minus the personal allotted-PAN bonus, so the
   // "separate and together" figures always add back to total_profit exactly.
@@ -455,6 +473,53 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
   const hasPendingSettle = ipos.some(p => p.settle_status === 'pending' || p.settle_status === 'partly');
   const hasPaidSettle    = ipos.some(p => p.settle_status === 'paid');
   const visiblePayouts = showAllPayouts ? payouts : payouts.slice(0, 6);
+  const updatedLabel   = refreshing ? 'Updating…' : fmtUpdatedAgo(updatedAt);
+
+  const statItems = [
+    {
+      key: 'profit',
+      label: isFamily ? 'Profit till date' : 'Your profit',
+      value: f(d.total_profit, { compact: true }),
+      tone: d.total_profit >= 0 ? 'var(--profit)' : 'var(--loss)',
+      sub: totalBonus !== 0
+        ? `${f(totalPoolShare, { compact: true })} pool share + ${f(totalBonus, { compact: true })} bonus`
+        : (pendingProfit !== 0 ? f(pendingProfit, { compact: true }) + ' pending' : 'all settled'),
+    },
+    ...(paidProfit !== 0 || pendingProfit !== 0 ? [{
+      key: 'paid',
+      label: 'Received till date',
+      value: f(paidProfit, { compact: true }),
+      tone: 'var(--profit)',
+      sub: pendingProfit !== 0 ? `${f(pendingProfit, { compact: true })} pending payout` : 'nothing pending',
+    }] : []),
+    ...(totalBonus !== 0 ? [{
+      key: 'bonus',
+      label: 'Allotted-PAN bonus',
+      value: f(totalBonus, { compact: true }),
+      tone: 'var(--warn)',
+      sub: 'kept personally, on top of your pool share',
+    }] : []),
+    ...(xirr != null ? [{
+      key: 'xirr',
+      label: 'Your XIRR',
+      value: xirrLabel,
+      tone: xirr >= 0 ? 'var(--profit)' : 'var(--loss)',
+      sub: 'annualised return',
+    }] : []),
+    {
+      key: 'applied',
+      label: 'IPOs applied',
+      value: d.ipos_applied || 0,
+      sub: `${applied} ${isFamily ? 'PAN applications' : 'applications'}`,
+    },
+    {
+      key: 'allotments',
+      label: 'Allotments',
+      value: allot,
+      sub: `${rate}% hit rate`,
+    },
+  ];
+  const oddStats = statItems.length % 2 === 1;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -462,9 +527,9 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
         <div style={{ fontSize: 12.5, color: 'var(--ink-3)', fontWeight: 700 }}>
           Signed in as {session.holder || d.login_holder || d.name || session.name}
           {(() => { const pool = d.name || session.name; const who = session.holder || d.login_holder; return pool && who && pool !== who ? <span style={{ fontWeight: 600, color: 'var(--ink-4, var(--ink-3))' }}> · {pool}'s pool</span> : null; })()}
+          {updatedLabel && <span style={{ fontWeight: 600, color: 'var(--ink-4, var(--ink-3))' }}> · {updatedLabel}</span>}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          {refreshing && <span style={{ fontSize: 11, color: 'var(--ink-3)', fontWeight: 600 }}>Updating…</span>}
           {isFamily && (
             <button onClick={onOpenAccount} style={{
               border: '1px solid var(--border)', background: 'var(--surface)', borderRadius: 999,
@@ -586,25 +651,9 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
       )}
 
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-        <Stat label={isFamily ? 'Profit till date' : 'Your profit'} value={f(d.total_profit, { compact: true })} tone={d.total_profit >= 0 ? 'var(--profit)' : 'var(--loss)'}
-          sub={totalBonus !== 0
-            ? `${f(totalPoolShare, { compact: true })} pool share + ${f(totalBonus, { compact: true })} bonus`
-            : (pendingProfit !== 0 ? f(pendingProfit, { compact: true }) + ' pending' : 'all settled')} />
-        {(paidProfit !== 0 || pendingProfit !== 0) && (
-          <Stat label="Received till date" value={f(paidProfit, { compact: true })} tone="var(--profit)"
-            sub={pendingProfit !== 0 ? `${f(pendingProfit, { compact: true })} pending payout` : 'nothing pending'} />
-        )}
-        {totalBonus !== 0 && (
-          <Stat label="Allotted-PAN bonus" value={f(totalBonus, { compact: true })} tone="var(--warn)"
-            sub="kept personally, on top of your pool share" />
-        )}
-        {xirr != null && (
-          <Stat label="Your XIRR" value={xirrLabel} tone={xirr >= 0 ? 'var(--profit)' : 'var(--loss)'}
-            sub="annualised return" />
-        )}
-        <Stat label="IPOs applied" value={d.ipos_applied || 0} />
-        <Stat label="Allotments" value={allot} sub={applied + (isFamily ? ' PAN applications' : ' applications')} />
-        <Stat label="Allotment rate" value={rate + '%'} />
+        {statItems.map((s, idx) => (
+          <Stat key={s.key} label={s.label} value={s.value} tone={s.tone} sub={s.sub} wide={oddStats && idx === 0} />
+        ))}
       </div>
 
       <Card pad={0}>
@@ -640,7 +689,7 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
                   ].map(([k, lbl]) => {
                     const active = ipoFilter === k;
                     return (
-                      <button key={k} onClick={() => setIpoFilter(k)} style={{
+                      <button key={k} onClick={() => { setIpoFilter(k); setShowAllIpos(false); }} style={{
                         border: '1px solid', borderColor: active ? 'var(--brand)' : 'var(--border)',
                         background: active ? 'var(--brand-tint)' : 'var(--surface)',
                         color: active ? 'var(--brand)' : 'var(--ink-3)',
@@ -654,39 +703,43 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
           )}
         </div>
         <div style={{ overflowX: 'auto' }}>
-          <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 420 }}>
+          <table style={{ width: '100%', borderCollapse: 'collapse' }}>
             <thead>
               <tr style={{ fontSize: 11, color: 'var(--ink-3)', textTransform: 'uppercase', letterSpacing: '.04em' }}>
-                {cols.map(c => <SortTh key={c.key} col={c} sort={iposSort} onSort={onIposSort} style={{ padding: '10px 16px' }} />)}
+                {cols.map(c => <SortTh key={c.key} col={c} sort={iposSort} onSort={onIposSort} className={c.cls || ''} style={{ padding: '10px 14px' }} />)}
               </tr>
             </thead>
             <tbody>
-              {sortedIpos.map(p => {
-                const st = SETTLE[p.settle_status] || SETTLE['-'];
+              {visibleIpos.map(p => {
+                const isAppliedPending = p.settle_status === '-' && p.allot_state === 'pending';
+                const st = isAppliedPending ? { label: 'Applied', tone: 'info' } : (SETTLE[p.settle_status] || SETTLE['-']);
                 return (
                   <tr key={p.ipo_id} className="ui-row-hover" onClick={() => setSelectedIpo(p)} style={{ borderTop: '1px solid var(--border)', cursor: 'pointer' }}>
-                    <td style={{ padding: '11px 16px' }}>
+                    <td style={{ padding: '11px 14px' }}>
                       <div style={{ fontSize: 13, fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                         <span style={{ textDecoration: 'underline', textDecorationColor: 'var(--border-strong)', textUnderlineOffset: 3 }}>{p.short}</span>
                         <span style={{ color: 'var(--ink-3)', fontSize: 11 }}>›</span>
                       </div>
-                      <div style={{ fontSize: 11, color: 'var(--ink-3)' }}>{p.type}</div>
+                      <div style={{ fontSize: 11, color: 'var(--ink-3)' }}>
+                        {p.type}
+                        <span className="member-only-xs"> · {p.allotted > 0 ? `${p.allotted}/${p.applied} allotted` : `${p.applied} applied`}</span>
+                      </div>
                     </td>
-                    <td className="num" style={{ padding: '11px 16px', textAlign: 'right', color: 'var(--ink-2)' }}>{p.applied}</td>
-                    <td className="num" style={{ padding: '11px 16px', textAlign: 'right', color: 'var(--ink-2)' }}>{p.allotted || '—'}</td>
-                    <td className="num" style={{ padding: '11px 16px', textAlign: 'right', fontWeight: 700, color: p.profit > 0 ? 'var(--profit)' : p.profit < 0 ? 'var(--loss)' : 'var(--ink-3)' }}>{p.profit !== 0 ? f(p.profit, { compact: true }) : '—'}</td>
-                    <td style={{ padding: '11px 16px', textAlign: 'right' }}><Badge tone={st.tone} style={{ fontSize: 10 }}>{st.label}</Badge></td>
+                    <td className="num member-hide-xs" style={{ padding: '11px 14px', textAlign: 'right', color: 'var(--ink-2)' }}>{p.applied}</td>
+                    <td className="num member-hide-xs" style={{ padding: '11px 14px', textAlign: 'right', color: 'var(--ink-2)' }}>{p.allotted || '—'}</td>
+                    <td className="num" style={{ padding: '11px 14px', textAlign: 'right', fontWeight: 700, color: p.profit > 0 ? 'var(--profit)' : p.profit < 0 ? 'var(--loss)' : 'var(--ink-3)' }}>{p.profit !== 0 ? f(p.profit, { compact: true }) : '—'}</td>
+                    <td style={{ padding: '11px 14px', textAlign: 'right' }}><Badge tone={st.tone} style={{ fontSize: 10 }}>{st.label}</Badge></td>
                   </tr>
                 );
               })}
-              {sortedIpos.length === 0 && (
+              {visibleIpos.length === 0 && (
                 <tr style={{ borderTop: '1px solid var(--border)' }}>
                   <td colSpan={cols.length} style={{ padding: '18px', textAlign: 'center', color: 'var(--ink-3)', fontSize: 13 }}>
                     {ipos.length === 0 ? 'No applications yet.' : (
                       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
                         <span>{ipoFilter === 'impact' ? 'No allotted or profit/loss IPOs yet.' : 'No IPOs match this filter.'}</span>
                         {inactiveCount > 0 && ipoFilter !== 'all' && (
-                          <Button variant="ghost" size="sm" onClick={() => { setIpoQuery(''); setIpoFilter(qNorm ? 'all' : 'none'); }}>
+                          <Button variant="ghost" size="sm" onClick={() => { setIpoQuery(''); setShowAllIpos(false); setIpoFilter(qNorm ? 'all' : 'none'); }}>
                             {qNorm ? `Search all ${ipos.length} IPOs` : `Show ${inactiveCount} not-allotted IPO${inactiveCount === 1 ? '' : 's'}`}
                           </Button>
                         )}
@@ -698,15 +751,28 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
             </tbody>
           </table>
         </div>
-        {ipoFilter === 'impact' && inactiveCount > 0 && !qNorm && sortedIpos.length > 0 && (
-          <button onClick={() => setIpoFilter('none')} style={{
-            width: '100%', border: 'none', borderTop: '1px solid var(--border)', background: 'var(--surface-2)',
-            padding: '10px 16px', fontSize: 12, fontWeight: 700, color: 'var(--ink-3)', cursor: 'pointer',
-            display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-          }}>
-            <span>{inactiveCount} not-allotted / ₹0 IPO{inactiveCount === 1 ? '' : 's'} hidden</span>
-            <span style={{ color: 'var(--brand)' }}>View not allotted ›</span>
-          </button>
+        {(hasMoreIpos || (showAllIpos && sortedIpos.length > 10 && !qNorm) || (ipoFilter === 'impact' && inactiveCount > 0 && !qNorm && visibleIpos.length > 0)) && (
+          <div style={{ borderTop: '1px solid var(--border)', background: 'var(--surface-2)', display: 'flex', flexWrap: 'wrap' }}>
+            {(hasMoreIpos || (showAllIpos && sortedIpos.length > 10 && !qNorm)) && (
+              <button onClick={() => setShowAllIpos(v => !v)} style={{
+                flex: 1, minWidth: 160, border: 'none', background: 'transparent',
+                padding: '10px 14px', fontSize: 12, fontWeight: 700, color: 'var(--brand)', cursor: 'pointer', textAlign: 'center',
+              }}>
+                {showAllIpos ? 'Show top 10 ▴' : `Show all ${sortedIpos.length} IPOs ▾`}
+              </button>
+            )}
+            {ipoFilter === 'impact' && inactiveCount > 0 && !qNorm && visibleIpos.length > 0 && (
+              <button onClick={() => { setIpoFilter('none'); setShowAllIpos(false); }} style={{
+                flex: 1, minWidth: 180, border: 'none',
+                borderLeft: (hasMoreIpos || (showAllIpos && sortedIpos.length > 10 && !qNorm)) ? '1px solid var(--border)' : 'none',
+                background: 'transparent', padding: '10px 14px', fontSize: 12, fontWeight: 700, color: 'var(--ink-3)',
+                cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6,
+              }}>
+                <span>{inactiveCount} not-allotted hidden</span>
+                <span style={{ color: 'var(--brand)' }}>View ›</span>
+              </button>
+            )}
+          </div>
         )}
       </Card>
 
@@ -769,11 +835,33 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
           { key: 'total',      label: hasAnyBonus ? 'Total' : 'Profit', align: 'right', get: p => p.total || 0, defDir: 'desc' },
         ];
         const sortedPans = sortRows(familyPans, pansSort, pansCols);
+        const copyFamily = () => {
+          const lines = [
+            `${d.name || session.name || 'Family'} · IPO Pool Summary`,
+            ...sortedPans.map(p => `• ${p.holder} (${p.relation}): ${f(p.total || 0)}${p.bonus ? ` (incl. ${f(p.bonus)} bonus)` : ''}`),
+            `Total: ${f(d.total_profit || 0)}`,
+          ].join('\n');
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(lines).then(() => {
+              setCopiedFamily(true);
+              setTimeout(() => setCopiedFamily(false), 2000);
+            }).catch(() => {});
+          }
+        };
         return (
           <Card pad={0}>
-            <div style={{ padding: '14px 16px', borderBottom: '1px solid var(--border)' }}>
-              <div style={{ fontSize: 14, fontWeight: 800 }}>Individual profit</div>
-              <div style={{ fontSize: 11.5, color: 'var(--ink-3)', marginTop: 2 }}>Each family PAN's own pool share{hasAnyBonus ? ' + allotted-PAN bonus' : ''}, all-time</div>
+            <div style={{ padding: '14px 16px', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+              <div>
+                <div style={{ fontSize: 14, fontWeight: 800 }}>Individual profit</div>
+                <div style={{ fontSize: 11.5, color: 'var(--ink-3)', marginTop: 2 }}>Each family PAN's own pool share{hasAnyBonus ? ' + allotted-PAN bonus' : ''}, all-time</div>
+              </div>
+              <button onClick={copyFamily} style={{
+                border: '1px solid var(--border)', background: 'var(--surface-2)', borderRadius: 'var(--r-sm)',
+                padding: '5px 10px', fontSize: 11.5, fontWeight: 700, cursor: 'pointer',
+                color: copiedFamily ? 'var(--profit)' : 'var(--ink-2)', flexShrink: 0,
+              }}>
+                {copiedFamily ? 'Copied ✓' : 'Copy'}
+              </button>
             </div>
             <div style={{ overflowX: 'auto' }}>
               <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 380 }}>
@@ -857,6 +945,12 @@ function MemberAccountModal({ session, data, onClose, onUpiUpdated, onLogoutAll 
   useEffect(() => {
     if (data && data.upi_id !== undefined) setUpi(data.upi_id || '');
   }, [data && data.upi_id]);
+
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape' && onClose) onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
 
   const onPinInput = (set) => (e) => { set(e.target.value.replace(/[^0-9]/g, '').slice(0, 6)); setPinErr(''); setPinMsg(''); };
 
@@ -1087,6 +1181,12 @@ function MemberIpoDetailModal({ ipoRow, session, cacheRef, onClose }) {
     return () => { alive = false; };
   }, [ipoId, session.key, retrySeq]);
 
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape' && onClose) onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
   const ipo = (detail && detail.ipo) || { name: ipoRow.name || ipoRow.short, type: ipoRow.type, finalized: false };
   const isSME = ipo.type === 'SME';
   const catLabel = (c) => (isSME && c === 'Retail') ? 'Individual' : c;
@@ -1109,6 +1209,13 @@ function MemberIpoDetailModal({ ipoRow, session, cacheRef, onClose }) {
             </div>
             <div style={{ fontSize: 12, color: 'var(--ink-3)', display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', marginTop: 2 }}>
               <Badge tone={isSME ? 'sme' : 'mainboard'} style={{ fontSize: 10 }}>{ipo.type}</Badge>
+              {(ipo.allot_date || ipo.list_date || ipo.close_date) && (
+                <span>
+                  {ipo.list_date ? `Listed ${fmtShortDate(ipo.list_date)}`
+                    : ipo.allot_date ? `Allot ${fmtShortDate(ipo.allot_date)}`
+                    : `Closes ${fmtShortDate(ipo.close_date)}`}
+                </span>
+              )}
               {detail && !finalized && (
                 <Badge tone="warn" style={{ fontSize: 10 }}>
                   {ownApps.some(a => a.allot_status === 'allotted') || fundedApps.some(a => a.allot_status === 'allotted')
@@ -1138,7 +1245,11 @@ function MemberIpoDetailModal({ ipoRow, session, cacheRef, onClose }) {
             <>
               {/* Summary */}
               <div style={{ display: 'grid', gridTemplateColumns: totalBonus !== 0 ? 'repeat(3, 1fr)' : 'repeat(2, 1fr)', gap: 10 }}>
-                <div style={{ padding: '11px 14px', borderRadius: 'var(--r-md)', background: total >= 0 ? 'var(--profit-soft)' : 'var(--loss-soft)', border: `1px solid ${total >= 0 ? 'var(--profit)' : 'var(--loss)'}` }}>
+                <div style={{
+                  padding: '11px 14px', borderRadius: 'var(--r-md)',
+                  background: total > 0 ? 'var(--profit-soft)' : total < 0 ? 'var(--loss-soft)' : 'var(--surface-2)',
+                  border: `1px solid ${total > 0 ? 'var(--profit)' : total < 0 ? 'var(--loss)' : 'var(--border)'}`,
+                }}>
                   <div style={{ fontSize: 11, color: 'var(--ink-2)', fontWeight: 600 }}>{finalized ? 'Your profit' : 'Est. profit'}</div>
                   <div className="num" style={{ fontSize: 20, fontWeight: 800, color: total > 0 ? 'var(--profit)' : total < 0 ? 'var(--loss)' : 'var(--ink-3)', marginTop: 2 }}>
                     {total !== 0 || finalized ? f(total) : '—'}
@@ -1443,7 +1554,7 @@ function MemberLogin({ ipo, onLogin, expired, applyMode, onSwitchToAdmin }) {
   );
 }
 
-function MemberApply({ ipo, ipoId, session, appsPromise, gridPromise, onSubmitted }) {
+function MemberApply({ ipo, ipoId, session, appsPromise, gridPromise, onSubmitted, onDoneBack }) {
   const isSME = ipo && ipo.type === 'SME';
   const pans  = session.pans || [];
   const f = (n, o) => (window.fmtINR ? window.fmtINR(n, o) : '₹' + (n || 0));
@@ -1554,7 +1665,10 @@ function MemberApply({ ipo, ipoId, session, appsPromise, gridPromise, onSubmitte
           {done.updated ? 'Updated' : 'Saved'} <strong>{done.count} PAN{done.count === 1 ? '' : 's'}</strong> for <strong>{ipo.name}</strong>.
           The admin will update allotment results after listing.
         </div>
-        <Button variant="ghost" onClick={() => setDone(null)}>Edit my application</Button>
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', justifyContent: 'center' }}>
+          {onDoneBack && <Button variant="primary" onClick={onDoneBack}>Back to My profits</Button>}
+          <Button variant="ghost" onClick={() => setDone(null)}>Edit my application</Button>
+        </div>
       </Card>
     );
   }

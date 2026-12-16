@@ -191,6 +191,11 @@ img, svg { user-select: none; }
 }
 .ui-chooser:hover { border-color: var(--brand); background: var(--brand-tint); }
 .ui-row-hover:hover { background: var(--surface-2); }
+.member-only-xs { display: none; }
+@media (max-width: 520px) {
+  .member-hide-xs { display: none !important; }
+  .member-only-xs { display: inline; }
+}
 
 @keyframes fadeUp { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
