@@ -3,19 +3,35 @@
    ============================================================ */
 
 function Logo({ size = 28, color = 'var(--brand)', light = false }) {
+  const gradId = useId();
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
-      <div style={{ width: size, height: size }}>
-        <svg width={size} height={size} viewBox="0 0 32 32" fill="none">
-          <rect x="1" y="1" width="30" height="30" rx="9" fill={light ? 'rgba(255,255,255,.18)' : color} />
-          <circle cx="9"  cy="23" r="2" fill="rgba(255,255,255,.6)" />
-          <circle cx="16" cy="23" r="2" fill="rgba(255,255,255,.6)" />
-          <circle cx="23" cy="23" r="2" fill="rgba(255,255,255,.6)" />
-          <path d="M9 21L16 14M16 21L16 14M23 21L16 14"
-            stroke="rgba(255,255,255,.38)" strokeWidth="1.4" strokeLinecap="round" />
-          <circle cx="16" cy="12" r="4" fill="rgba(255,255,255,.18)" stroke="#fff" strokeWidth="1.5" />
-          <path d="M16 10V7M14 8.5L16 6.5L18 8.5"
-            stroke="#fff" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+      <div style={{ width: size, height: size, flexShrink: 0 }}>
+        <svg width={size} height={size} viewBox="0 0 192 192" fill="none">
+          {!light && (
+            <defs>
+              <linearGradient id={gradId} x1="0" y1="0" x2="192" y2="192" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stopColor="#109E56" />
+                <stop offset="100%" stopColor="#076B39" />
+              </linearGradient>
+            </defs>
+          )}
+          <rect width="192" height="192" rx="44" fill={light ? 'rgba(255,255,255,.18)' : (color === 'var(--brand)' ? `url(#${gradId})` : color)} />
+          <circle cx="96" cy="114" r="58" stroke="rgba(255,255,255,0.16)" strokeWidth="4.5" />
+          {/* Rising profit trend & golden 4-point luck star */}
+          <path d="M45 68 L77 49 L100 61 L133 36" stroke="#FFFFFF" strokeWidth="8.5" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M46 31.8 L48 38 L54.2 40 L48 42 L46 48.2 L44 42 L37.8 40 L44 38 Z" fill="#FEF08A" opacity="0.92" />
+          <path d="M136 18.5 L140.1 30.9 L152.5 35 L140.1 39.1 L136 51.5 L131.9 39.1 L119.5 35 L131.9 30.9 Z" fill="#FCD34D" />
+          <circle cx="136" cy="35" r="3.6" fill="#FEF9C3" />
+          {/* Friends pooling together (left, right, center) */}
+          <circle cx="50" cy="107" r="12.2" fill="#D4FBE4" />
+          <path d="M30.5 142.5 C30.5 129 69.5 129 69.5 142.5 C69.5 145.5 67 147 64 147 L36 147 C33 147 30.5 145.5 30.5 142.5 Z" fill="#D4FBE4" />
+          <circle cx="142" cy="107" r="12.2" fill="#D4FBE4" />
+          <path d="M122.5 142.5 C122.5 129 161.5 129 161.5 142.5 C161.5 145.5 159 147 156 147 L128 147 C125 147 122.5 145.5 122.5 142.5 Z" fill="#D4FBE4" />
+          <circle cx="96" cy="98" r="14.2" fill="#FFFFFF" />
+          <path d="M72 144 C72 126.5 120 126.5 120 144 C120 147.2 117.5 149 114 149 L78 149 C74.5 149 72 147.2 72 144 Z" fill="#FFFFFF" />
+          {/* Shared golden pool cradle */}
+          <path d="M46 155.7 Q96 172 146 155.7" stroke="#FDE047" strokeWidth="6.2" strokeLinecap="round" />
         </svg>
       </div>
       <span style={{ fontSize: size * 0.62, fontWeight: 800, letterSpacing: '-.02em', color: light ? '#fff' : 'var(--ink)' }}>

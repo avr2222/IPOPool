@@ -701,6 +701,15 @@ async function run() {
     firstInput.props.onChange({ target: { value: '25' } });
     const dirtySettingsTree = renderNode(React.createElement(SettingsScreen, {}));
     check('SettingsScreen shows Unsaved changes badge after editing', /Unsaved changes/.test(collectText(dirtySettingsTree)));
+
+    // Logo SVG emblem in core.js renders both dark/brand gradient and light variants cleanly
+    const { Logo } = env.win;
+    const logoBrand = renderNode(React.createElement(Logo, { size: 32 }));
+    const logoLight = renderNode(React.createElement(Logo, { size: 30, light: true }));
+    check('Logo renders updated 192x192 SVG emblem with gradient and light mode',
+      findNodes(logoBrand, n => n.tag === 'svg' && n.props.viewBox === '0 0 192 192').length === 1
+      && findNodes(logoBrand, n => n.tag === 'linearGradient').length === 1
+      && findNodes(logoLight, n => n.tag === 'linearGradient').length === 0);
   }
 
   console.log('\n' + (failures ? failures + ' FAILURE(S)' : 'all member portal checks hold'));
