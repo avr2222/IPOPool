@@ -554,10 +554,10 @@ async function run() {
       { id: 'p1', member: 'm1', holder: 'Asha Self', pan: 'AAAAA1111A', relation: 'Self', status: 'Active', lotOptOut: false },
       { id: 'p2', member: 'm2', holder: 'Venkat Self', pan: 'BBBBB2222B', relation: 'Self', status: 'Inactive', lotOptOut: false },
     ];
-    const allotments = [
-      { ipo: 'ipo-listed', pan: 'p1', category: 'Retail', lots: 1, shares: 15, invest: 1500, sellPrice: 200, gain: 1500, status: 'allotted' },
-      { ipo: 'ipo-listed', pan: 'p2', category: 'Retail', lots: 1, shares: 0, invest: 0, sellPrice: 0, gain: 0, status: 'not_allotted' },
-      { ipo: 'ipo-listed', pan: 'p1', category: 'sHNI', lots: 14, shares: 0, invest: 0, sellPrice: 0, gain: 0, status: 'not_allotted' },
+    let allotments = [
+      { id: 'a1', appId: 'ap1', ipo: 'ipo-listed', pan: 'p1', category: 'Retail', lots: 1, shares: 15, invest: 1500, sellPrice: 200, gain: 1500, status: 'allotted' },
+      { id: 'a2', appId: 'ap2', ipo: 'ipo-listed', pan: 'p2', category: 'Retail', lots: 1, shares: 0, invest: 0, sellPrice: 0, gain: 0, status: 'not_allotted' },
+      { id: 'a3', appId: 'ap3', ipo: 'ipo-listed', pan: 'p1', category: 'sHNI', lots: 14, shares: 0, invest: 0, sellPrice: 0, gain: 0, status: 'not_allotted' },
     ];
     const pools = [{ ipo: 'ipo-listed', status: 'Distributing', totalProfit: 1200, stcg: 20, brokerage: 0, allotBonus: 0 }];
     const settlements = [
@@ -593,6 +593,7 @@ async function run() {
       pan: (id) => pans.find(x => x.id === id),
       allotsOfIpo: (id) => allotments.filter(a => a.ipo === id),
       allotsOfPan: (id) => allotments.filter(a => a.pan === id),
+      fundingFor: () => ({ mode: null }),
       memberIpoBreakdown: (ipoId, memberId) => ({
         ipo: ipos.find(x => x.id === ipoId),
         ownApps: [{ panId: 'p2', holder: 'Venkat Self', pan: 'BBBBB2222B', category: 'Retail', lots: 1, status: 'not_allotted', shares: 0, gain: 0, poolShare: 0, bonus: 0, backedOut: 0 }],
@@ -601,6 +602,7 @@ async function run() {
       mutations: {
         markSettlementPaid: async () => {},
         markPoolSettled: async () => {},
+        removeApplicant: async (allotId) => { allotments = allotments.filter(a => a.id !== allotId); },
       },
     };
 
@@ -660,6 +662,31 @@ async function run() {
     let stopped = false;
     addUpiBtn.props.onClick({ stopPropagation() { stopped = true; } });
     check('+ Add UPI ID stops propagation to avoid opening profile modal behind edit modal', stopped);
+
+    // AdminPanel -> Allotments modal: wide enough for laptop (maxWidth 880) + removeApplicant keeps modal open
+    env.rt.reset();
+    const adminMasterTree = renderNode(React.createElement(AdminPanel, {}));
+    const listedRow = findNodes(adminMasterTree, n => n.tag === 'tr' && /Listed Co/.test(collectText(n)))[0];
+    const allotBtn = listedRow && findNodes(listedRow, n => n.tag === 'button' && collectText(n).trim() === 'Allotments')[0];
+    check('IPO Master exposes Allotments button', !!allotBtn);
+    allotBtn.props.onClick();
+    const allotModalTree = renderNode(React.createElement(AdminPanel, {}));
+    const allotCard = findNodes(allotModalTree, n => n.tag === 'div' && n.props.className === 'modal-card' && /Listed Co/.test(collectText(n)))[0];
+    check('Allotments modal uses widened maxWidth 880 on laptop so Remove icon is visible without clipping',
+      allotCard && allotCard.props.style.maxWidth === 880,
+      allotCard && allotCard.props.style.maxWidth);
+    const removeTrashBtns = findNodes(allotModalTree, n => n.tag === 'button' && n.props.title === 'Remove applicant');
+    check('Allotments modal renders Remove applicant button for non-allotted rows', removeTrashBtns.length >= 2);
+    removeTrashBtns[0].props.onClick();
+    const confirmRemoveTree = renderNode(React.createElement(AdminPanel, {}));
+    const confirmRemoveBtn = findNodes(confirmRemoveTree, n => n.tag === 'button' && collectText(n).trim() === 'Remove')[0];
+    check('Remove applicant confirmation dialog opens', !!confirmRemoveBtn);
+    await confirmRemoveBtn.props.onClick();
+    await env.rt.flushEffects();
+    const afterRemoveTree = renderNode(React.createElement(AdminPanel, {}));
+    check('Confirming Remove deletes the applicant row and keeps the Allotments modal open',
+      /Listed Co/.test(collectText(afterRemoveTree)) && allotments.length === 2,
+      'remaining allotments: ' + allotments.length);
 
     // IpoDetails: Closed IPO CTA button
     env.rt.reset();

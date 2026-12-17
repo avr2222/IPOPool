@@ -2002,6 +2002,19 @@ function AdminPanel() {
         const lp = parseFloat(viewListPrice) || 0;
         const issuePrice = vIpo?.bandHigh || 0;
         const autoGain = (sharesVal) => lp > 0 && issuePrice > 0 ? window.rowGain('allotted', lp, issuePrice, sharesVal) : null;
+        const confirmRemoveApplicant = (a, holderName) => askConfirm(
+          'Remove applicant',
+          `Remove ${holderName || 'this applicant'} from ${vIpo?.name}? This cannot be undone.`,
+          async () => {
+            try {
+              await D.mutations.removeApplicant(a.id);
+              setIpos([...window.DB.ipos]);
+              setChanges(prev => { if (!(a.id in prev)) return prev; const n = { ...prev }; delete n[a.id]; return n; });
+              setSaved(false);
+            } catch (e) { showError(friendlyDbError(e)); }
+          },
+          true, 'Remove'
+        );
         const markStatus = (a, val) => {
           if (val === 'allotted') {
             const cur = parseInt(changes[a.id]?.shares ?? a.shares) || 0;
@@ -2083,7 +2096,7 @@ function AdminPanel() {
 
         return (
           <div className="modal-overlay" style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.5)', zIndex: 65, display: 'grid', placeItems: 'center', padding: 12 }}>
-            <div className="modal-card" style={{ background: 'var(--surface)', borderRadius: 'var(--r-lg)', width: '100%', maxWidth: 680, boxShadow: 'var(--sh-pop)', maxHeight: '92vh', display: 'flex', flexDirection: 'column', animation: 'popIn .22s cubic-bezier(.2,.7,.3,1)' }}>
+            <div className="modal-card" style={{ background: 'var(--surface)', borderRadius: 'var(--r-lg)', width: '100%', maxWidth: 880, boxShadow: 'var(--sh-pop)', maxHeight: '92vh', display: 'flex', flexDirection: 'column', animation: 'popIn .22s cubic-bezier(.2,.7,.3,1)' }}>
 
               {/* Header */}
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '16px 20px', borderBottom: '1px solid var(--border)', flexShrink: 0 }}>
@@ -2221,7 +2234,7 @@ function AdminPanel() {
               )}
 
               {/* Body — editable table */}
-              <div style={{ overflowY: 'auto', flex: 1 }}>
+              <div style={{ overflowY: 'auto', overflowX: 'auto', flex: 1 }}>
                 {vAllots.length === 0 ? (
                   <div style={{ padding: '40px 22px', textAlign: 'center', color: 'var(--ink-3)', fontSize: 13 }}>
                     No applications recorded yet. Use "Who applied?" when adding the IPO.
@@ -2242,7 +2255,7 @@ function AdminPanel() {
                           <div>Sell Price ₹/share</div>
                           <div style={{ fontSize: 10, fontWeight: 600, color: 'var(--ink-3)', marginTop: 1 }}>per allottee</div>
                         </th>
-                        <th style={{ width: 36 }}></th>
+                        <th style={{ width: 68 }}></th>
                       </tr>
                     </thead>
                     <tbody>
@@ -2355,20 +2368,15 @@ function AdminPanel() {
                                 <span style={{ color: 'var(--ink-3)', fontSize: 14 }}>—</span>
                               )}
                             </td>
-                            <td style={{ padding: '6px 8px 6px 4px', textAlign: 'center' }}>
-                              <div style={{ display: 'inline-flex', gap: 2, alignItems: 'center' }}>
-                                <IconButton name="groups" size={22}
+                            <td style={{ padding: '6px 10px 6px 4px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                              <div style={{ display: 'inline-flex', gap: 4, alignItems: 'center' }}>
+                                <IconButton name="groups" size={24}
                                   active={!!D.fundingFor(a.appId).mode}
                                   tip={D.fundingFor(a.appId).mode ? 'Funding group set — edit' : 'Set funding group (who funded this PAN)'}
                                   onClick={() => setFundingApp(a)} />
                                 {(status === 'pending' || status === 'not_allotted') && (
-                                  <IconButton name="trash" size={22} tip="Remove applicant"
-                                    onClick={() => askConfirm(
-                                      'Remove applicant',
-                                      `Remove ${panObj?.holder || 'this applicant'} from ${vIpo?.name}? This cannot be undone.`,
-                                      async () => { await D.mutations.removeApplicant(a.id); setViewIpoId(null); setChanges({}); setSaved(false); },
-                                      true, 'Remove'
-                                    )}
+                                  <IconButton name="trash" size={24} tip="Remove applicant"
+                                    onClick={() => confirmRemoveApplicant(a, panObj?.holder)}
                                   />
                                 )}
                               </div>
@@ -2414,8 +2422,7 @@ function AdminPanel() {
                                 onClick={() => setFundingApp(a)} />
                               {(status === 'pending' || status === 'not_allotted') && (
                                 <IconButton name="trash" size={26} tip="Remove applicant"
-                                  onClick={() => askConfirm('Remove applicant', `Remove ${panObj?.holder || 'this applicant'} from ${vIpo?.name}? This cannot be undone.`,
-                                    async () => { await D.mutations.removeApplicant(a.id); setViewIpoId(null); setChanges({}); setSaved(false); }, true, 'Remove')} />
+                                  onClick={() => confirmRemoveApplicant(a, panObj?.holder)} />
                               )}
                             </div>
                           </div>
