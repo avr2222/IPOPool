@@ -710,6 +710,36 @@ async function run() {
       findNodes(logoBrand, n => n.tag === 'svg' && n.props.viewBox === '0 0 192 192').length === 1
       && findNodes(logoBrand, n => n.tag === 'linearGradient').length === 1
       && findNodes(logoLight, n => n.tag === 'linearGradient').length === 0);
+
+    // Add applicants modal: search input filters PANs and All selects visible without wiping previous picks
+    env.rt.reset();
+    const adminMaster2 = renderNode(React.createElement(AdminPanel, {}));
+    const closedRow = findNodes(adminMaster2, n => n.tag === 'tr' && /Closed Co/.test(collectText(n)))[0];
+    const closedAllotBtn = findNodes(closedRow, n => n.tag === 'button' && collectText(n).trim() === 'Allotments')[0];
+    closedAllotBtn.props.onClick();
+    const closedViewTree = renderNode(React.createElement(AdminPanel, {}));
+    const openAddAppsBtn = findNodes(closedViewTree, n => n.tag === 'button' && collectText(n).trim() === 'Add applicants')[0];
+    check('Closed Co Allotments footer exposes Add applicants button', !!openAddAppsBtn);
+    openAddAppsBtn.props.onClick();
+    const addAppsTree = renderNode(React.createElement(AdminPanel, {}));
+    const pickSearch = findNodes(addAppsTree, n => n.tag === 'input' && n.props['aria-label'] === 'Search applicants')[0];
+    check('Add applicants modal renders Search applicants input and both PANs',
+      !!pickSearch && /Asha Self/.test(collectText(addAppsTree)) && /Venkat Self/.test(collectText(addAppsTree)));
+    pickSearch.props.onChange({ target: { value: 'Venkat' } });
+    const filteredPickTree = renderNode(React.createElement(AdminPanel, {}));
+    const filteredPickTxt = collectText(filteredPickTree);
+    check('Search applicants filters to matching PAN and preserves non-matching exclusion',
+      /Venkat Self/.test(filteredPickTxt) && !/Asha Self/.test(filteredPickTxt) && /1 shown/.test(filteredPickTxt),
+      filteredPickTxt.slice(0, 300));
+    const selectVisibleAllBtn = findNodes(filteredPickTree, n => n.tag === 'button' && collectText(n).trim() === 'All').slice(-1)[0];
+    selectVisibleAllBtn.props.onClick();
+    const clearSearchBtn = findNodes(filteredPickTree, n => n.tag === 'button' && n.props['aria-label'] === 'Clear search').slice(-1)[0];
+    clearSearchBtn.props.onClick();
+    const afterClearTree = renderNode(React.createElement(AdminPanel, {}));
+    const afterClearTxt = collectText(afterClearTree);
+    check('Selecting All while filtered picks only matching PAN (1 of 2 selected) and Clear restores full list',
+      /Asha Self/.test(afterClearTxt) && /Venkat Self/.test(afterClearTxt) && /1\s+of\s+2\s+selected/.test(afterClearTxt),
+      afterClearTxt.slice(-400));
   }
 
   console.log('\n' + (failures ? failures + ' FAILURE(S)' : 'all member portal checks hold'));

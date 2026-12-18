@@ -266,6 +266,103 @@ function LotsInput({ value, onChange, cat, ipo, disabled, compact }) {
   );
 }
 
+// Searchable PAN selection checklist used by both "New IPO -> Step 2" and
+// "Add applicants" modals. Searching preserves already-selected PANs across
+// queries, and "All" / "None" operate on the currently shown rows.
+function PanPickList({ pans, selMap, cats, catLabel, ipo, query, onQueryChange, onToggle, onSetCat, onSetLots, onSelectAll, onDeselectAll, showYou = false, maxHeight = 'min(380px, 45dvh)' }) {
+  const q = query.trim().toLowerCase();
+  const shown = q
+    ? pans.filter(p =>
+        String(p.holder || '').toLowerCase().includes(q)
+        || String(p.pan || '').toLowerCase().includes(q)
+        || String(p.mem?.name || '').toLowerCase().includes(q)
+        || String(p.relation || '').toLowerCase().includes(q)
+      )
+    : pans;
+  const shownIds = shown.map(p => p.id);
+  const selectedTotal = pans.filter(p => selMap[p.id]?.selected).length;
+
+  return (
+    <>
+      <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+        <input
+          value={query}
+          onChange={e => onQueryChange(e.target.value)}
+          placeholder="Search holder, PAN, or member…"
+          aria-label="Search applicants"
+          style={{ width: '100%', padding: '8px 32px 8px 12px', borderRadius: 'var(--r-md)', border: '1px solid var(--border-strong)', background: 'var(--surface)', color: 'var(--ink)', fontSize: 13.5, outline: 'none' }}
+        />
+        {query && (
+          <button type="button" onClick={() => onQueryChange('')} aria-label="Clear search"
+            style={{ position: 'absolute', right: 8, border: 'none', background: 'none', color: 'var(--ink-3)', fontSize: 16, lineHeight: 1, cursor: 'pointer', padding: '2px 4px' }}>
+            ×
+          </button>
+        )}
+      </div>
+
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+        <span style={{ fontSize: 13, color: 'var(--ink-3)' }}>
+          <strong style={{ color: 'var(--ink)' }}>{selectedTotal}</strong> of {pans.length} selected
+          {q ? ` · ${shown.length} shown` : ' · tap a row to select'}
+        </span>
+        <div style={{ display: 'flex', gap: 6 }}>
+          <Button variant="ghost" size="sm" onClick={() => onSelectAll(shownIds)} disabled={shown.length === 0}>All</Button>
+          <Button variant="ghost" size="sm" onClick={() => onDeselectAll(shownIds)} disabled={shown.length === 0}>None</Button>
+        </div>
+      </div>
+
+      <div style={{ border: '1px solid var(--border)', borderRadius: 'var(--r-md)', overflow: 'hidden', maxHeight, overflowY: 'auto' }}>
+        {shown.length === 0 ? (
+          <div style={{ padding: '22px 16px', textAlign: 'center', color: 'var(--ink-3)', fontSize: 13 }}>
+            No PANs match “{query}”.{' '}
+            <button type="button" onClick={() => onQueryChange('')} style={{ border: 'none', background: 'none', color: 'var(--brand)', fontWeight: 700, cursor: 'pointer', padding: 0 }}>Clear search</button>
+          </div>
+        ) : shown.map((p, i) => {
+          const sel = selMap[p.id] || { selected: false, category: cats[0] };
+          return (
+            <div key={p.id}
+              onClick={() => onToggle(p.id)}
+              style={{
+                display: 'flex', alignItems: 'center', gap: 12, padding: '11px 16px',
+                borderTop: i === 0 ? 'none' : '1px solid var(--border)',
+                background: sel.selected ? 'var(--brand-tint)' : 'transparent',
+                cursor: 'pointer', userSelect: 'none', transition: 'background .12s',
+              }}>
+              <div style={{
+                width: 22, height: 22, borderRadius: '50%', flexShrink: 0,
+                border: sel.selected ? '2px solid var(--brand)' : '2px solid var(--border)',
+                background: sel.selected ? 'var(--brand)' : 'transparent',
+                display: 'grid', placeItems: 'center', transition: 'all .12s',
+              }}>
+                {sel.selected && <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="#fff" strokeWidth="2.5" strokeLinecap="round"><polyline points="2,6 5,9 10,3"/></svg>}
+              </div>
+              <Avatar name={p.holder} hue={p.mem?.avatarHue || 200} size={34} />
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontSize: 13.5, fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{p.holder}</div>
+                <div className="num" style={{ fontSize: 11.5, color: 'var(--ink-3)', letterSpacing: '.04em', fontWeight: 700 }}>{p.pan}</div>
+                <div style={{ fontSize: 11.5, color: 'var(--ink-3)', display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                  {p.mem && <span>{p.mem.name}</span>}
+                  {showYou && p.mem?.you && <span style={{ color: 'var(--brand)', fontWeight: 700 }}>· You</span>}
+                  <Badge tone={{ Self: 'brand', Spouse: 'info', Friend: 'neutral' }[p.relation] || 'neutral'}>{p.relation || 'Self'}</Badge>
+                </div>
+              </div>
+              <select
+                style={{ ...inputSt, width: 96, padding: '5px 7px', fontSize: 12.5, opacity: sel.selected ? 1 : .35 }}
+                value={sel.category}
+                disabled={!sel.selected}
+                onClick={e => e.stopPropagation()}
+                onChange={e => { e.stopPropagation(); onSetCat(p.id, e.target.value); }}>
+                {cats.map(c => <option key={c} value={c}>{catLabel(c)}</option>)}
+              </select>
+              <LotsInput value={sel.lots ?? 1} onChange={v => onSetLots(p.id, v)} cat={sel.category} ipo={ipo} disabled={!sel.selected} compact />
+            </div>
+          );
+        })}
+      </div>
+    </>
+  );
+}
+
 function ConfirmDialog({ dlg, onClose }) {
   if (!dlg) return null;
   const btnSt = dlg.danger
@@ -623,6 +720,7 @@ function AdminPanel() {
 
   // applicant selections for step 2: { [panId]: { selected: bool, category: string } }
   const [applicantSel, setApplicantSel] = useState({});
+  const [panPickQuery, setPanPickQuery] = useState('');
   const [appSaving,    setAppSaving]    = useState(false);
   const [appErr,       setAppErr]       = useState('');
 
@@ -651,7 +749,7 @@ function AdminPanel() {
   };
 
   const closeAddIpo = () => {
-    setAddIpoStep(null); setNewIpoId(null); setApplicantSel({}); setIpoErr(''); setAppErr('');
+    setAddIpoStep(null); setNewIpoId(null); setApplicantSel({}); setPanPickQuery(''); setIpoErr(''); setAppErr('');
     setIpoPasteOpen(false); setIpoPasteText(''); setIpoPasteNote(null);
     setIpoForm({ name: '', shortName: '', type: 'SME', price: '', lotSize: '', retailLots: '', shniLots: '', openDate: '', closeDate: '', allotDate: '', listDate: '' });
   };
@@ -671,6 +769,7 @@ function AdminPanel() {
       const lots0 = window.defaultLotsFor('Retail', saved);
       window.DB.pans.forEach(p => { defaults[p.id] = { selected: false, category: 'Retail', lots: lots0 }; });
       setApplicantSel(defaults);
+      setPanPickQuery('');
       setAddIpoStep('applicants');
     } catch(e) { setIpoErr(e.message); }
     setIpoSaving(false);
@@ -693,8 +792,8 @@ function AdminPanel() {
   // Changing the category re-fills lots with that category's default.
   const setCat     = (panId, cat) => setApplicantSel(prev => ({ ...prev, [panId]: { ...prev[panId], category: cat, lots: window.defaultLotsFor(cat, D.ipo(newIpoId)) } }));
   const setLots    = (panId, lots) => setApplicantSel(prev => ({ ...prev, [panId]: { ...prev[panId], lots } }));
-  const selectAll  = () => setApplicantSel(prev => { const n = {...prev}; Object.keys(n).forEach(id => { n[id] = {...n[id], selected: true}; }); return n; });
-  const deselectAll = () => setApplicantSel(prev => { const n = {...prev}; Object.keys(n).forEach(id => { n[id] = {...n[id], selected: false}; }); return n; });
+  const selectAll  = (ids) => setApplicantSel(prev => { const n = {...prev}; (ids || Object.keys(n)).forEach(id => { if (n[id]) n[id] = {...n[id], selected: true}; }); return n; });
+  const deselectAll = (ids) => setApplicantSel(prev => { const n = {...prev}; (ids || Object.keys(n)).forEach(id => { if (n[id]) n[id] = {...n[id], selected: false}; }); return n; });
 
   const deleteIpo = (id, name) => askConfirm(
     `Delete "${name}"?`,
@@ -758,6 +857,7 @@ function AdminPanel() {
       defaults[p.id] = { selected: false, category: 'Retail', lots: lots0 };
     });
     setAddAppSel(defaults);
+    setPanPickQuery('');
     setAddAppIpoId(ipoId);
     setAddAppErr('');
   };
@@ -1503,60 +1603,22 @@ function AdminPanel() {
         const toggle2  = (panId) => togglePan(panId);
         return (
           <Modal title={`Step 2 of 2: Who applied? (${newIpo?.short || ''})`} onClose={closeAddIpo}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-              <span style={{ fontSize: 13, color: 'var(--ink-3)' }}>
-                <strong style={{ color: 'var(--ink)' }}>{selected}</strong> of {allPans.length} selected · tap a row to select
-              </span>
-              <div style={{ display: 'flex', gap: 6 }}>
-                <Button variant="ghost" size="sm" onClick={selectAll}>All</Button>
-                <Button variant="ghost" size="sm" onClick={deselectAll}>None</Button>
-              </div>
-            </div>
-
-            {/* Flat clickable PAN list */}
-            <div style={{ border: '1px solid var(--border)', borderRadius: 'var(--r-md)', overflow: 'hidden', maxHeight: 400, overflowY: 'auto' }}>
-              {allPans.map((p, i) => {
-                const sel = applicantSel[p.id] || { selected: false, category: cats[0] };
-                return (
-                  <div key={p.id}
-                    onClick={() => toggle2(p.id)}
-                    style={{
-                      display: 'flex', alignItems: 'center', gap: 12, padding: '11px 16px',
-                      borderTop: i === 0 ? 'none' : '1px solid var(--border)',
-                      background: sel.selected ? 'var(--brand-tint)' : 'transparent',
-                      cursor: 'pointer', userSelect: 'none', transition: 'background .12s',
-                    }}>
-                    {/* Tick circle */}
-                    <div style={{
-                      width: 22, height: 22, borderRadius: '50%', flexShrink: 0,
-                      border: sel.selected ? '2px solid var(--brand)' : '2px solid var(--border)',
-                      background: sel.selected ? 'var(--brand)' : 'transparent',
-                      display: 'grid', placeItems: 'center', transition: 'all .12s',
-                    }}>
-                      {sel.selected && <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="#fff" strokeWidth="2.5" strokeLinecap="round"><polyline points="2,6 5,9 10,3"/></svg>}
-                    </div>
-                    <Avatar name={p.holder} hue={p.mem?.avatarHue || 200} size={34} />
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ fontSize: 13.5, fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{p.holder}</div>
-                      <div className="num" style={{ fontSize: 11.5, color: 'var(--ink-3)', letterSpacing: '.04em', fontWeight: 700 }}>{p.pan}</div>
-                      <div style={{ fontSize: 11.5, color: 'var(--ink-3)', display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
-                        {p.mem && <span>{p.mem.name}</span>}
-                        {p.mem?.you && <span style={{ color: 'var(--brand)', fontWeight: 700 }}>· You</span>}
-                        <Badge tone={{ Self: 'brand', Spouse: 'info', Friend: 'neutral' }[p.relation] || 'neutral'}>{p.relation || 'Self'}</Badge>
-                      </div>
-                    </div>
-                    <select
-                      style={{ ...inputSt, width: 96, padding: '5px 7px', fontSize: 12.5, opacity: sel.selected ? 1 : .35 }}
-                      value={sel.category} disabled={!sel.selected}
-                      onClick={e => e.stopPropagation()}
-                      onChange={e => { e.stopPropagation(); setCat(p.id, e.target.value); }}>
-                      {cats.map(c => <option key={c} value={c}>{catLabel(c)}</option>)}
-                    </select>
-                    <LotsInput value={sel.lots ?? 1} onChange={v => setLots(p.id, v)} cat={sel.category} ipo={D.ipo(newIpoId)} disabled={!sel.selected} compact />
-                  </div>
-                );
-              })}
-            </div>
+            <PanPickList
+              pans={allPans}
+              selMap={applicantSel}
+              cats={cats}
+              catLabel={catLabel}
+              ipo={D.ipo(newIpoId)}
+              query={panPickQuery}
+              onQueryChange={setPanPickQuery}
+              onToggle={toggle2}
+              onSetCat={setCat}
+              onSetLots={setLots}
+              onSelectAll={selectAll}
+              onDeselectAll={deselectAll}
+              showYou
+              maxHeight={400}
+            />
 
             {appErr && <div style={{ color: 'var(--loss)', fontSize: 13, fontWeight: 600 }}>{appErr}</div>}
             <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
@@ -2535,70 +2597,20 @@ function AdminPanel() {
                 All PANs have already applied to this IPO.
               </div>
             ) : (
-              <>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span style={{ fontSize: 13, color: 'var(--ink-3)' }}>
-                    <strong style={{ color: 'var(--ink)' }}>{selCount}</strong> of {flatPans.length} selected · tap a row to select
-                  </span>
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    <Button variant="ghost" size="sm" onClick={() => setAddAppSel(p => { const n={...p}; Object.keys(n).forEach(id => { n[id]={...n[id],selected:true}; }); return n; })}>All</Button>
-                    <Button variant="ghost" size="sm" onClick={() => setAddAppSel(p => { const n={...p}; Object.keys(n).forEach(id => { n[id]={...n[id],selected:false}; }); return n; })}>None</Button>
-                  </div>
-                </div>
-
-                {/* Flat, fully-clickable PAN list */}
-                <div style={{ border: '1px solid var(--border)', borderRadius: 'var(--r-md)', overflow: 'hidden', maxHeight: 'min(380px, 45dvh)', overflowY: 'auto' }}>
-                  {flatPans.map((p, i) => {
-                    const sel = addAppSel[p.id] || { selected: false, category: cats[0] };
-                    return (
-                      <div key={p.id}
-                        onClick={() => toggle(p.id)}
-                        style={{
-                          display: 'flex', alignItems: 'center', gap: 12, padding: '11px 16px',
-                          borderTop: i === 0 ? 'none' : '1px solid var(--border)',
-                          background: sel.selected ? 'var(--brand-tint)' : 'transparent',
-                          cursor: 'pointer', userSelect: 'none', transition: 'background .12s',
-                        }}>
-                        {/* Tick circle */}
-                        <div style={{
-                          width: 22, height: 22, borderRadius: '50%', flexShrink: 0,
-                          border: sel.selected ? '2px solid var(--brand)' : '2px solid var(--border)',
-                          background: sel.selected ? 'var(--brand)' : 'transparent',
-                          display: 'grid', placeItems: 'center', transition: 'all .12s',
-                        }}>
-                          {sel.selected && <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="#fff" strokeWidth="2.5" strokeLinecap="round"><polyline points="2,6 5,9 10,3"/></svg>}
-                        </div>
-
-                        {/* Avatar */}
-                        <Avatar name={p.holder} hue={p.mem?.avatarHue || 200} size={34} />
-
-                        {/* Name + sub */}
-                        <div style={{ flex: 1, minWidth: 0 }}>
-                          <div style={{ fontSize: 13.5, fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{p.holder}</div>
-                          <div className="num" style={{ fontSize: 11.5, color: 'var(--ink-3)', letterSpacing: '.04em', fontWeight: 700 }}>{p.pan}</div>
-                          <div style={{ fontSize: 11.5, color: 'var(--ink-3)', display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
-                            {p.mem && <span>{p.mem.name}</span>}
-                            <Badge tone={{ Self: 'brand', Spouse: 'info', Friend: 'neutral' }[p.relation] || 'neutral'}>{p.relation || 'Self'}</Badge>
-                          </div>
-                        </div>
-
-
-                        {/* Category — stop click propagation so dropdown doesn't toggle row */}
-                        <select
-                          style={{ ...inputSt, width: 96, padding: '5px 7px', fontSize: 12.5, opacity: sel.selected ? 1 : .35 }}
-                          value={sel.category}
-                          disabled={!sel.selected}
-                          onClick={e => e.stopPropagation()}
-                          onChange={e => { e.stopPropagation(); const cat = e.target.value; setAddAppSel(prev => ({ ...prev, [p.id]: { ...prev[p.id], category: cat, lots: window.defaultLotsFor(cat, D.ipo(addAppIpoId)) } })); }}>
-                          {cats.map(c => <option key={c} value={c}>{catLabel(c)}</option>)}
-                        </select>
-                        <LotsInput value={sel.lots ?? 1} onChange={v => setAddAppSel(prev => ({ ...prev, [p.id]: { ...prev[p.id], lots: v } }))}
-                          cat={sel.category} ipo={D.ipo(addAppIpoId)} disabled={!sel.selected} compact />
-                      </div>
-                    );
-                  })}
-                </div>
-              </>
+              <PanPickList
+                pans={flatPans}
+                selMap={addAppSel}
+                cats={cats}
+                catLabel={catLabel}
+                ipo={D.ipo(addAppIpoId)}
+                query={panPickQuery}
+                onQueryChange={setPanPickQuery}
+                onToggle={toggle}
+                onSetCat={(panId, cat) => setAddAppSel(prev => ({ ...prev, [panId]: { ...prev[panId], category: cat, lots: window.defaultLotsFor(cat, D.ipo(addAppIpoId)) } }))}
+                onSetLots={(panId, v) => setAddAppSel(prev => ({ ...prev, [panId]: { ...prev[panId], lots: v } }))}
+                onSelectAll={ids => setAddAppSel(p => { const n = { ...p }; (ids || Object.keys(n)).forEach(id => { if (n[id]) n[id] = { ...n[id], selected: true }; }); return n; })}
+                onDeselectAll={ids => setAddAppSel(p => { const n = { ...p }; (ids || Object.keys(n)).forEach(id => { if (n[id]) n[id] = { ...n[id], selected: false }; }); return n; })}
+              />
             )}
             {addAppErr && <div style={{ color: 'var(--loss)', fontSize: 13, fontWeight: 600 }}>{addAppErr}</div>}
             <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
