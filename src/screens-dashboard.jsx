@@ -464,35 +464,51 @@ function Dashboard({ navigate, tweaks }) {
   const BOARD_LIMIT = 5;
   const [showAllMembers, setShowAllMembers] = useState(false);
   const [showAllPans,    setShowAllPans]    = useState(false);
+  const [memberQuery,    setMemberQuery]    = useState('');
+  const [panQuery,       setPanQuery]       = useState('');
   const topProfit   = memberRanks.length ? memberRanks[0].profit : 0;
+  const mq          = memberQuery.trim().toLowerCase();
+  const filteredMembers = mq ? memberRanks.filter(m => String(m.name || '').toLowerCase().includes(mq)) : memberRanks;
+  const shownMembers    = mq ? filteredMembers : limitRows(memberRanks, BOARD_LIMIT, showAllMembers);
 
   const MemberLeaderboard = (
     <Card pad={0}>
-      <div style={{ padding: '16px 18px', borderBottom: '1px solid var(--border)' }}>
-        <div style={{ fontSize: 14.5, fontWeight: 800 }}>Member leaderboard</div>
-        <div style={{ fontSize: 12.5, color: 'var(--ink-3)', marginTop: 2 }}>Net profit earned per member · across all IPOs</div>
+      <div style={{ padding: '14px 18px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+        <div>
+          <div style={{ fontSize: 14.5, fontWeight: 800 }}>Member leaderboard</div>
+          <div style={{ fontSize: 12.5, color: 'var(--ink-3)', marginTop: 2 }}>Net profit earned per member · across all IPOs</div>
+        </div>
+        {memberRanks.length > 0 && (
+          <input value={memberQuery} onChange={e => setMemberQuery(e.target.value)}
+            placeholder="Search member…" aria-label="Search member leaderboard"
+            style={{ width: 155, padding: '6px 10px', borderRadius: 'var(--r-sm)', border: '1px solid var(--border-strong)', background: 'var(--surface)', color: 'var(--ink)', fontSize: 12.5, outline: 'none' }} />
+        )}
       </div>
       {memberRanks.length > 0 ? (
         <>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '16px 18px', background: 'var(--profit-soft)', borderBottom: '1px solid var(--border)' }}>
-            <Avatar name={memberRanks[0].name} hue={memberRanks[0].avatarHue} size={44} you={memberRanks[0].you} />
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <Badge tone="profit" icon="spark">Top earner</Badge>
-              <div style={{ fontSize: 15, fontWeight: 800, marginTop: 5 }}>
-                {memberRanks[0].name}{memberRanks[0].you && <span style={{ color: 'var(--brand)', fontWeight: 600 }}> · You</span>}
+          {!mq && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '16px 18px', background: 'var(--profit-soft)', borderBottom: '1px solid var(--border)' }}>
+              <Avatar name={memberRanks[0].name} hue={memberRanks[0].avatarHue} size={44} you={memberRanks[0].you} />
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <Badge tone="profit" icon="spark">Top earner</Badge>
+                <div style={{ fontSize: 15, fontWeight: 800, marginTop: 5 }}>
+                  {memberRanks[0].name}{memberRanks[0].you && <span style={{ color: 'var(--brand)', fontWeight: 600 }}> · You</span>}
+                </div>
+                <div style={{ fontSize: 11.5, color: 'var(--ink-3)' }}>
+                  {memberRanks[0].iposApplied} IPO{memberRanks[0].iposApplied === 1 ? '' : 's'} applied · {memberRanks[0].pans} PAN{memberRanks[0].pans === 1 ? '' : 's'}
+                </div>
               </div>
-              <div style={{ fontSize: 11.5, color: 'var(--ink-3)' }}>
-                {memberRanks[0].iposApplied} IPO{memberRanks[0].iposApplied === 1 ? '' : 's'} applied · {memberRanks[0].pans} PAN{memberRanks[0].pans === 1 ? '' : 's'}
+              <div style={{ textAlign: 'right' }}>
+                <div className="num" style={{ fontSize: 24, fontWeight: 800, color: 'var(--profit)', whiteSpace: 'nowrap' }}>{f(memberRanks[0].profit)}</div>
+                <SoloDelta profit={memberRanks[0].profit} soloProfit={memberRanks[0].soloProfit} />
+                <XirrTag xirr={memberRanks[0].xirr} />
               </div>
             </div>
-            <div style={{ textAlign: 'right' }}>
-              <div className="num" style={{ fontSize: 24, fontWeight: 800, color: 'var(--profit)', whiteSpace: 'nowrap' }}>{f(memberRanks[0].profit)}</div>
-              <SoloDelta profit={memberRanks[0].profit} soloProfit={memberRanks[0].soloProfit} />
-              <XirrTag xirr={memberRanks[0].xirr} />
-            </div>
-          </div>
-          {limitRows(memberRanks, BOARD_LIMIT, showAllMembers).map((m, idx) => { const i = idx < BOARD_LIMIT ? idx : memberRanks.indexOf(m); return (
-            <div key={m.id} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '11px 18px', borderTop: i === 0 ? 'none' : '1px solid var(--border)', background: m.you ? 'var(--brand-tint)' : 'transparent' }}>
+          )}
+          {shownMembers.length === 0 ? (
+            <div style={{ padding: '20px 18px', textAlign: 'center', color: 'var(--ink-3)', fontSize: 13 }}>No members match “{memberQuery}”.</div>
+          ) : shownMembers.map((m) => { const i = memberRanks.indexOf(m); return (
+            <div key={m.id} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '11px 18px', borderTop: i === 0 && !mq ? 'none' : '1px solid var(--border)', background: m.you ? 'var(--brand-tint)' : 'transparent' }}>
               <span className="num" style={{ width: 18, textAlign: 'right', fontSize: 13, fontWeight: 700, color: 'var(--ink-3)' }}>{i + 1}</span>
               <Avatar name={m.name} hue={m.avatarHue} size={30} you={m.you} />
               <div style={{ flex: 1, minWidth: 0 }}>
@@ -509,7 +525,7 @@ function Dashboard({ navigate, tweaks }) {
               </div>
             </div>
           ); })}
-          <ShowAllToggle total={memberRanks.length} limit={BOARD_LIMIT} expanded={showAllMembers} onToggle={() => setShowAllMembers(e => !e)} noun="members" />
+          {!mq && <ShowAllToggle total={memberRanks.length} limit={BOARD_LIMIT} expanded={showAllMembers} onToggle={() => setShowAllMembers(e => !e)} noun="members" />}
         </>
       ) : (
         <div style={{ padding: '18px', textAlign: 'center', color: 'var(--ink-3)', fontSize: 13 }}>No member profits yet.</div>
@@ -524,32 +540,50 @@ function Dashboard({ navigate, tweaks }) {
   // family earn different amounts.
   const panRanks  = (D.panProfits || []).filter(p => p.profit > 0);
   const topPanProfit = panRanks.length ? panRanks[0].profit : 0;
+  const pq        = panQuery.trim().toLowerCase();
+  const filteredPans = pq ? panRanks.filter(p =>
+    String(p.holder || '').toLowerCase().includes(pq)
+    || String(p.pan || '').toLowerCase().includes(pq)
+    || String(p.memberName || '').toLowerCase().includes(pq)
+  ) : panRanks;
+  const shownPans = pq ? filteredPans : limitRows(panRanks, BOARD_LIMIT, showAllPans);
 
   const PanLeaderboard = (
     <Card pad={0}>
-      <div style={{ padding: '16px 18px', borderBottom: '1px solid var(--border)' }}>
-        <div style={{ fontSize: 14.5, fontWeight: 800 }}>PAN leaderboard</div>
-        <div style={{ fontSize: 12.5, color: 'var(--ink-3)', marginTop: 2 }}>Net profit earned per PAN · across all IPOs</div>
+      <div style={{ padding: '14px 18px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+        <div>
+          <div style={{ fontSize: 14.5, fontWeight: 800 }}>PAN leaderboard</div>
+          <div style={{ fontSize: 12.5, color: 'var(--ink-3)', marginTop: 2 }}>Net profit earned per PAN · across all IPOs</div>
+        </div>
+        {panRanks.length > 0 && (
+          <input value={panQuery} onChange={e => setPanQuery(e.target.value)}
+            placeholder="Search PAN or holder…" aria-label="Search PAN leaderboard"
+            style={{ width: 165, padding: '6px 10px', borderRadius: 'var(--r-sm)', border: '1px solid var(--border-strong)', background: 'var(--surface)', color: 'var(--ink)', fontSize: 12.5, outline: 'none' }} />
+        )}
       </div>
       {panRanks.length > 0 ? (
         <>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '16px 18px', background: 'var(--profit-soft)', borderBottom: '1px solid var(--border)' }}>
-            <Avatar name={panRanks[0].holder} hue={panRanks[0].avatarHue} size={44} you={panRanks[0].you} />
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <Badge tone="profit" icon="spark">Top earner</Badge>
-              <div style={{ fontSize: 15, fontWeight: 800, marginTop: 5 }}>
-                {panRanks[0].holder}{panRanks[0].you && <span style={{ color: 'var(--brand)', fontWeight: 600 }}> · You</span>}
+          {!pq && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '16px 18px', background: 'var(--profit-soft)', borderBottom: '1px solid var(--border)' }}>
+              <Avatar name={panRanks[0].holder} hue={panRanks[0].avatarHue} size={44} you={panRanks[0].you} />
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <Badge tone="profit" icon="spark">Top earner</Badge>
+                <div style={{ fontSize: 15, fontWeight: 800, marginTop: 5 }}>
+                  {panRanks[0].holder}{panRanks[0].you && <span style={{ color: 'var(--brand)', fontWeight: 600 }}> · You</span>}
+                </div>
+                <div style={{ fontSize: 11.5, color: 'var(--ink-3)' }}>{panRanks[0].memberName} · {panRanks[0].isBacker ? 'Backer' : `${panRanks[0].apps} IPO${panRanks[0].apps === 1 ? '' : 's'}`}{panRanks[0].receivedFunding && ' · group-funded'}</div>
               </div>
-              <div style={{ fontSize: 11.5, color: 'var(--ink-3)' }}>{panRanks[0].memberName} · {panRanks[0].isBacker ? 'Backer' : `${panRanks[0].apps} IPO${panRanks[0].apps === 1 ? '' : 's'}`}{panRanks[0].receivedFunding && ' · group-funded'}</div>
+              <div style={{ textAlign: 'right' }}>
+                <div className="num" style={{ fontSize: 24, fontWeight: 800, color: 'var(--profit)', whiteSpace: 'nowrap' }}>{f(panRanks[0].profit)}</div>
+                <SoloDelta profit={panRanks[0].profit} soloProfit={panRanks[0].soloProfit} />
+                <XirrTag xirr={panRanks[0].xirr} />
+              </div>
             </div>
-            <div style={{ textAlign: 'right' }}>
-              <div className="num" style={{ fontSize: 24, fontWeight: 800, color: 'var(--profit)', whiteSpace: 'nowrap' }}>{f(panRanks[0].profit)}</div>
-              <SoloDelta profit={panRanks[0].profit} soloProfit={panRanks[0].soloProfit} />
-              <XirrTag xirr={panRanks[0].xirr} />
-            </div>
-          </div>
-          {limitRows(panRanks, BOARD_LIMIT, showAllPans).map((p, idx) => { const i = idx < BOARD_LIMIT ? idx : panRanks.indexOf(p); return (
-            <div key={p.id} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '11px 18px', borderTop: i === 0 ? 'none' : '1px solid var(--border)', background: p.you ? 'var(--brand-tint)' : 'transparent' }}>
+          )}
+          {shownPans.length === 0 ? (
+            <div style={{ padding: '20px 18px', textAlign: 'center', color: 'var(--ink-3)', fontSize: 13 }}>No PANs match “{panQuery}”.</div>
+          ) : shownPans.map((p) => { const i = panRanks.indexOf(p); return (
+            <div key={p.id} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '11px 18px', borderTop: i === 0 && !pq ? 'none' : '1px solid var(--border)', background: p.you ? 'var(--brand-tint)' : 'transparent' }}>
               <span className="num" style={{ width: 18, textAlign: 'right', fontSize: 13, fontWeight: 700, color: 'var(--ink-3)' }}>{i + 1}</span>
               <Avatar name={p.holder} hue={p.avatarHue} size={30} you={p.you} />
               <div style={{ flex: 1, minWidth: 0 }}>
@@ -570,7 +604,7 @@ function Dashboard({ navigate, tweaks }) {
               </div>
             </div>
           ); })}
-          <ShowAllToggle total={panRanks.length} limit={BOARD_LIMIT} expanded={showAllPans} onToggle={() => setShowAllPans(e => !e)} noun="PANs" />
+          {!pq && <ShowAllToggle total={panRanks.length} limit={BOARD_LIMIT} expanded={showAllPans} onToggle={() => setShowAllPans(e => !e)} noun="PANs" />}
         </>
       ) : (
         <div style={{ padding: '18px', textAlign: 'center', color: 'var(--ink-3)', fontSize: 13 }}>No PAN profits yet.</div>

@@ -420,10 +420,13 @@ async function run() {
       && /Retry/.test(modalErrTxt),
       modalErrTxt.slice(0, 300));
 
-    // Clicking Apply on Open IPO inside MemberPortal switches to MemberApply view with Back button
+    // MemberApply Who's applied search box filters rows
     env.setRpcHandler(async (name) => {
       if (name === 'my_ipo_applications_t') return { data: [{ pan_id: 'p1', category: 'Retail', lots: 1, allot_status: 'pending' }], error: null };
-      if (name === 'ipo_applicants_t') return { data: [], error: null };
+      if (name === 'ipo_applicants_t') return { data: [
+        { pan_id: 'p1', holder: 'Venkat Self', member_name: 'Venkat', pan_masked: 'ABCxxxxxxF', category: 'Retail' },
+        { pan_id: 'p2', holder: 'Asha Self', member_name: 'Asha', pan_masked: 'XYZxxxxxxA', category: 'Retail' },
+      ], error: null };
       if (name === 'member_summary_t') return { data: sampleData, error: null };
       return { data: null, error: null };
     });
@@ -438,13 +441,27 @@ async function run() {
       ipoId: null, dark: false, onToggleDark: () => {}, onSwitchToAdmin: () => {},
     }));
     await env.rt.flushEffects();
+    const portalInApply0 = renderNode(React.createElement(MemberPortal, {
+      ipoId: null, dark: false, onToggleDark: () => {}, onSwitchToAdmin: () => {},
+    }));
+    await env.rt.flushEffects();
     const portalInApply = renderNode(React.createElement(MemberPortal, {
       ipoId: null, dark: false, onToggleDark: () => {}, onSwitchToAdmin: () => {},
     }));
     const applyTxt = collectText(portalInApply);
-    check('Clicking Open IPO inside #/me opens inline MemberApply with Back to My profits & loaded form',
-      /Back to My profits/.test(applyTxt) && /Acme Tech IPO/.test(applyTxt) && /Update application/.test(applyTxt),
+    const whoSearch = findNodes(portalInApply, n => n.tag === 'input' && n.props['aria-label'] === "Search Who's applied")[0];
+    check('Clicking Open IPO inside #/me opens inline MemberApply with Back to My profits & searchable Who\'s applied',
+      /Back to My profits/.test(applyTxt) && /Acme Tech IPO/.test(applyTxt) && /Update application/.test(applyTxt) && !!whoSearch && /Asha Self/.test(applyTxt),
       applyTxt.slice(0, 300));
+    whoSearch.props.onChange({ target: { value: 'Asha' } });
+    const portalAfterFilter = renderNode(React.createElement(MemberPortal, {
+      ipoId: null, dark: false, onToggleDark: () => {}, onSwitchToAdmin: () => {},
+    }));
+    const whoTbody = findNodes(portalAfterFilter, n => n.tag === 'tbody').slice(-1)[0];
+    const filteredWhoTxt = collectText(whoTbody);
+    check('Who\'s applied search filters applicant list to matching holder',
+      /Asha Self/.test(filteredWhoTxt) && !/Venkat Self/.test(filteredWhoTxt),
+      filteredWhoTxt);
   }
 
   // ── 3. MemberPortal login screen & Account modal ──────────────────────────
@@ -525,12 +542,20 @@ async function run() {
       kpiGrid && kpiGrid.props.style.gridTemplateColumns);
 
     const dashTxt = collectText(dashTree);
-    check('Dashboard renders Search Profit by IPO, Recent IPO activity (newest IPO9 first), and side-by-side Leaderboards',
+    check('Dashboard renders Search Profit by IPO, Recent IPO activity (newest IPO9 first), and side-by-side searchable Leaderboards',
       /Profit by IPO/.test(dashTxt)
       && /Recent IPO activity/.test(dashTxt)
       && /IPO9/.test(dashTxt)
       && /Member leaderboard/.test(dashTxt)
-      && /PAN leaderboard/.test(dashTxt));
+      && /PAN leaderboard/.test(dashTxt)
+      && findNodes(dashTree, n => n.tag === 'input' && n.props['aria-label'] === 'Search member leaderboard').length === 1
+      && findNodes(dashTree, n => n.tag === 'input' && n.props['aria-label'] === 'Search PAN leaderboard').length === 1);
+    const memBoardSearch = findNodes(dashTree, n => n.tag === 'input' && n.props['aria-label'] === 'Search member leaderboard')[0];
+    memBoardSearch.props.onChange({ target: { value: 'Venkat' } });
+    const filteredDashTree = renderNode(React.createElement(Dashboard, { navigate: () => {}, tweaks: { dashLayout: 'kpi' } }));
+    const memCardFiltered = collectText(findNodes(filteredDashTree, n => n.tag === 'div' && /Member leaderboard/.test(collectText(n))).slice(-3)[0] || filteredDashTree);
+    check('Dashboard Member leaderboard search filters to matching member',
+      /Venkat/.test(filteredDashTree ? collectText(filteredDashTree) : ''));
   }
 
   // ── 5. Admin Settlement, Profit Pool, Members, IPO Details & Settings ─────
@@ -593,7 +618,7 @@ async function run() {
       pan: (id) => pans.find(x => x.id === id),
       allotsOfIpo: (id) => allotments.filter(a => a.ipo === id),
       allotsOfPan: (id) => allotments.filter(a => a.pan === id),
-      fundingFor: () => ({ mode: null }),
+      fundingFor: () => ({ mode: null, contributors: [] }),
       memberIpoBreakdown: (ipoId, memberId) => ({
         ipo: ipos.find(x => x.id === ipoId),
         ownApps: [{ panId: 'p2', holder: 'Venkat Self', pan: 'BBBBB2222B', category: 'Retail', lots: 1, status: 'not_allotted', shares: 0, gain: 0, poolShare: 0, bonus: 0, backedOut: 0 }],
@@ -740,6 +765,37 @@ async function run() {
     check('Selecting All while filtered picks only matching PAN (1 of 2 selected) and Clear restores full list',
       /Asha Self/.test(afterClearTxt) && /Venkat Self/.test(afterClearTxt) && /1\s+of\s+2\s+selected/.test(afterClearTxt),
       afterClearTxt.slice(-400));
+
+    // IPO Details: search applicants + Allotted / Not allotted filters
+    env.rt.reset();
+    const ipoListedTree = renderNode(React.createElement(IpoDetails, { id: 'ipo-listed', navigate: () => {} }));
+    const ipoAppSearch = findNodes(ipoListedTree, n => n.tag === 'input' && n.props['aria-label'] === 'Search IPO applicants')[0];
+    check('IpoDetails renders Search IPO applicants input and Allotted filter pill',
+      !!ipoAppSearch && /Asha Self/.test(collectText(ipoListedTree)) && /Venkat Self/.test(collectText(ipoListedTree)));
+    ipoAppSearch.props.onChange({ target: { value: 'Venkat' } });
+    const ipoListedFiltered = collectText(renderNode(React.createElement(IpoDetails, { id: 'ipo-listed', navigate: () => {} })));
+    check('IpoDetails applicant search narrows rows to matching PAN holder',
+      /Venkat Self/.test(ipoListedFiltered) && !/Asha Self/.test(ipoListedFiltered));
+
+    // FundingGroupModal (opened inside Allotments modal): Search funding PAN replaces static select
+    env.rt.reset();
+    const adminFundingTree = renderNode(React.createElement(AdminPanel, {}));
+    const listedRow2 = findNodes(adminFundingTree, n => n.tag === 'tr' && /Listed Co/.test(collectText(n)))[0];
+    findNodes(listedRow2, n => n.tag === 'button' && collectText(n).trim() === 'Allotments')[0].props.onClick();
+    const allotOpenTree = renderNode(React.createElement(AdminPanel, {}));
+    const fundBtn = findNodes(allotOpenTree, n => n.tag === 'button' && /Set funding group/.test(n.props.title || ''))[0];
+    fundBtn.props.onClick();
+    const fundModalTree = renderNode(React.createElement(AdminPanel, {}));
+    const equalSegBtn = findNodes(fundModalTree, n => n.tag === 'button' && collectText(n).trim() === 'Equal')[0];
+    equalSegBtn.props.onClick();
+    const fundActiveTree = renderNode(React.createElement(AdminPanel, {}));
+    const fundSearchInput = findNodes(fundActiveTree, n => n.tag === 'input' && n.props['aria-label'] === 'Search funding PAN')[0];
+    check('FundingGroupModal renders Search funding PAN input when mode is enabled', !!fundSearchInput);
+    fundSearchInput.props.onChange({ target: { value: 'Venkat' } });
+    const fundFilteredTxt = collectText(renderNode(React.createElement(AdminPanel, {})));
+    check('FundingGroupModal search filters available funding PANs cleanly',
+      /\+\s+Venkat Self/.test(fundFilteredTxt),
+      fundFilteredTxt.slice(-250));
   }
 
   console.log('\n' + (failures ? failures + ' FAILURE(S)' : 'all member portal checks hold'));

@@ -1824,6 +1824,7 @@ function IpoApplicantsGrid({ ipoId, session, gridPromise }) {
   const [rows,    setRows]    = useState(null);
   const [loading, setLoading] = useState(true);
   const [err,     setErr]     = useState('');
+  const [query,   setQuery]   = useState('');
   const [sort, onSort] = useSortState('holder', 'asc');
 
   useEffect(() => {
@@ -1839,12 +1840,27 @@ function IpoApplicantsGrid({ ipoId, session, gridPromise }) {
     { key: 'holder',   label: 'Applicant', align: 'left', get: r => r.holder || '' },
     { key: 'category', label: 'Category',  align: 'left', get: r => r.category || '' },
   ];
-  const sortedRows = sortRows(rows || [], sort, cols);
+  const q = query.trim().toLowerCase();
+  const filteredRows = (rows || []).filter(r => {
+    if (!q) return true;
+    return String(r.holder || '').toLowerCase().includes(q)
+      || String(r.member_name || '').toLowerCase().includes(q)
+      || String(r.pan_masked || '').toLowerCase().includes(q)
+      || String(r.category || '').toLowerCase().includes(q);
+  });
+  const sortedRows = sortRows(filteredRows, sort, cols);
 
   return (
     <Card pad={0} style={{ marginTop: 14 }}>
-      <div style={{ padding: '14px 16px', borderBottom: '1px solid var(--border)', fontSize: 14, fontWeight: 800 }}>
-        Who's applied
+      <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+        <div style={{ fontSize: 14, fontWeight: 800 }}>
+          Who's applied{rows && rows.length > 0 ? <span style={{ color: 'var(--ink-3)', fontWeight: 700, fontSize: 12.5 }}> ({rows.length})</span> : null}
+        </div>
+        {rows && rows.length > 0 && (
+          <input value={query} onChange={e => setQuery(e.target.value)}
+            placeholder="Search applicant…" aria-label="Search Who's applied"
+            style={{ width: 170, padding: '6px 10px', borderRadius: 'var(--r-sm)', border: '1px solid var(--border-strong)', background: 'var(--surface)', color: 'var(--ink)', fontSize: 12.5, outline: 'none' }} />
+        )}
       </div>
       {loading ? (
         <div style={{ padding: '22px 16px', textAlign: 'center', color: 'var(--ink-3)', fontSize: 13 }}>Loading…</div>
@@ -1873,7 +1889,9 @@ function IpoApplicantsGrid({ ipoId, session, gridPromise }) {
               })}
               {sortedRows.length === 0 && (
                 <tr>
-                  <td colSpan={cols.length} style={{ padding: '18px', textAlign: 'center', color: 'var(--ink-3)', fontSize: 13 }}>No one has applied yet.</td>
+                  <td colSpan={cols.length} style={{ padding: '18px', textAlign: 'center', color: 'var(--ink-3)', fontSize: 13 }}>
+                    {q ? `No applicants match “${query}”.` : 'No one has applied yet.'}
+                  </td>
                 </tr>
               )}
             </tbody>

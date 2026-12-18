@@ -87,6 +87,7 @@ function FundingGroupModal({ appId, holderPanId, ipoId, holderName, category, on
     return rows;
   };
   const [rows, setRows] = useState(seedRows());
+  const [panQuery, setPanQuery] = useState('');
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
 
@@ -158,18 +159,52 @@ function FundingGroupModal({ appId, holderPanId, ipoId, holderName, category, on
               </div>
             );
           })}
-          {available.length > 0 && (
-            <div style={{ padding: '8px 12px', borderTop: '1px solid var(--border)', background: 'var(--surface-2)' }}>
-              <select value="" onChange={e => { addPan(e.target.value); e.target.value = ''; }}
-                style={{ ...inputSt, padding: '7px 8px', fontSize: 13, fontWeight: 700, cursor: 'pointer' }}>
-                <option value="">+ Add a funding PAN…</option>
-                {available.map(p => {
+          {available.length > 0 && (() => {
+            const pq = panQuery.trim().toLowerCase();
+            const matchedAvail = pq
+              ? available.filter(p => {
                   const m = D.member(p.member);
-                  return <option key={p.id} value={p.id}>{p.holder}{m && m.name !== p.holder ? ` — ${m.name}` : ''}</option>;
-                })}
-              </select>
-            </div>
-          )}
+                  return String(p.holder || '').toLowerCase().includes(pq)
+                    || String(p.pan || '').toLowerCase().includes(pq)
+                    || String(m?.name || '').toLowerCase().includes(pq);
+                })
+              : available;
+            return (
+              <div style={{ padding: '8px 12px', borderTop: '1px solid var(--border)', background: 'var(--surface-2)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+                  <input value={panQuery} onChange={e => setPanQuery(e.target.value)}
+                    placeholder="+ Add funding PAN — search holder, PAN, or member…" aria-label="Search funding PAN"
+                    style={{ ...inputSt, width: '100%', padding: '7px 28px 7px 10px', fontSize: 12.5, background: 'var(--surface)' }} />
+                  {panQuery && (
+                    <button type="button" onClick={() => setPanQuery('')} aria-label="Clear search"
+                      style={{ position: 'absolute', right: 8, border: 'none', background: 'none', color: 'var(--ink-3)', fontSize: 15, cursor: 'pointer', padding: 0 }}>×</button>
+                  )}
+                </div>
+                <div style={{ maxHeight: 148, overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 'var(--r-sm)', background: 'var(--surface)' }}>
+                  {matchedAvail.length === 0 ? (
+                    <div style={{ padding: '10px 12px', fontSize: 12, color: 'var(--ink-3)', textAlign: 'center' }}>
+                      No PANs match “{panQuery}”.
+                    </div>
+                  ) : matchedAvail.map((p, idx) => {
+                    const m = D.member(p.member);
+                    return (
+                      <button key={p.id} type="button" onClick={() => { addPan(p.id); setPanQuery(''); }}
+                        style={{
+                          width: '100%', textAlign: 'left', border: 'none', background: 'transparent', cursor: 'pointer',
+                          padding: '7px 10px', borderTop: idx === 0 ? 'none' : '1px solid var(--border)',
+                          display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, color: 'var(--ink)', fontSize: 12.5,
+                        }}>
+                        <span style={{ fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          + {p.holder}{m && m.name !== p.holder ? <span style={{ fontWeight: 500, color: 'var(--ink-3)' }}> · {m.name}</span> : null}
+                        </span>
+                        <span className="num" style={{ fontSize: 11, color: 'var(--ink-3)', flexShrink: 0 }}>{p.pan}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
         </div>
       )}
 

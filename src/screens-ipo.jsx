@@ -28,7 +28,20 @@ function IpoDetails({ id, navigate }) {
   ];
   const [applicantSort, onApplicantSort] = useSortState(null);
   const [inspectMember, setInspectMember] = useState(null);
-  const allots = sortRows(allotsBase, applicantSort, applicantCols);
+  const [appQuery, setAppQuery] = useState('');
+  const [appFilter, setAppFilter] = useState('all');
+  const aq = appQuery.trim().toLowerCase();
+  const filteredAllots = allotsBase.filter(a => {
+    if (appFilter !== 'all' && a.status !== appFilter) return false;
+    if (!aq) return true;
+    const p = D.pan(a.pan);
+    const m = p ? D.member(p.member) : null;
+    return String(p?.holder || '').toLowerCase().includes(aq)
+      || String(p?.pan || '').toLowerCase().includes(aq)
+      || String(m?.name || '').toLowerCase().includes(aq)
+      || String(a.category || '').toLowerCase().includes(aq);
+  });
+  const allots = sortRows(filteredAllots, applicantSort, applicantCols);
   const pool = D.pools.find(p => p.ipo === id);
   // Same shared math the dashboard, profit pool and ledger use, so every screen
   // reports the same rupees for the same IPO. This used to price the pool from
@@ -144,9 +157,30 @@ function IpoDetails({ id, navigate }) {
 
       {/* Applied PANs + allotment results */}
       <Card pad={0}>
-        <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <div style={{ padding: '14px 20px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
           <div style={{ fontSize: 14.5, fontWeight: 800 }}>Applied PAN accounts &amp; allotment results</div>
-          {pool && <Button variant="soft" size="sm" icon="pool" onClick={() => navigate('pooling', { id })}>Profit pooling</Button>}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <input value={appQuery} onChange={e => setAppQuery(e.target.value)}
+              placeholder="Search applicant or PAN…" aria-label="Search IPO applicants"
+              style={{ width: 195, padding: '6px 10px', borderRadius: 'var(--r-sm)', border: '1px solid var(--border-strong)', background: 'var(--surface)', color: 'var(--ink)', fontSize: 12.5, outline: 'none' }} />
+            <div style={{ display: 'flex', gap: 4 }}>
+              {[['all', 'All'], ['allotted', 'Allotted'], ['not_allotted', 'Not allotted']].map(([k, lbl]) => {
+                const active = appFilter === k;
+                return (
+                  <button key={k} type="button" onClick={() => setAppFilter(k)}
+                    style={{
+                      border: '1px solid', borderColor: active ? 'var(--brand)' : 'var(--border)',
+                      background: active ? 'var(--brand-tint)' : 'var(--surface)',
+                      color: active ? 'var(--brand)' : 'var(--ink-2)',
+                      fontSize: 12, fontWeight: 700, padding: '5px 10px', borderRadius: 999, cursor: 'pointer', whiteSpace: 'nowrap',
+                    }}>
+                    {lbl}
+                  </button>
+                );
+              })}
+            </div>
+            {pool && <Button variant="soft" size="sm" icon="pool" onClick={() => navigate('pooling', { id })}>Profit pooling</Button>}
+          </div>
         </div>
         <div style={{ overflowX: 'auto' }}>
           <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 640 }}>
@@ -186,6 +220,9 @@ function IpoDetails({ id, navigate }) {
                   </tr>
                 );
               })}
+              {allots.length === 0 && (
+                <tr><td colSpan={6} style={{ padding: '24px 20px', textAlign: 'center', color: 'var(--ink-3)', fontSize: 13 }}>No applicants match this filter.</td></tr>
+              )}
             </tbody>
           </table>
         </div>
