@@ -298,8 +298,11 @@ function ProfitPooling({ navigate, id }) {
   const [finalErr,   setFinalErr]   = useState('');
   const [confirmFinal, setConfirmFinal] = useState(false);
   const [inspectMember, setInspectMember] = useState(null);
+  const [copiedSummary, setCopiedSummary] = useState(false);
   const effectiveShow = showSettled || activeTabPools.length === 0;
   const visiblePools  = effectiveShow ? [...activeTabPools, ...settledPools] : activeTabPools;
+
+  useEffect(() => { setCopiedSummary(false); }, [sel]);
 
   useEffect(() => {
     if (!confirmFinal) return;
@@ -406,6 +409,59 @@ function ProfitPooling({ navigate, id }) {
   const totalNet      = catData.reduce((s, d) => s + d.net, 0);
   const totalBonus    = catData.reduce((s, d) => s + d.bonusTotal, 0);
 
+  const buildWhatsappSummary = () => {
+    const labelOf = c => (isSME && c === 'Retail') ? 'Individual' : (CAT_META[c]?.label || c);
+    const lines = [`*${ipo.name}* (${ipo.type} IPO)`];
+    if (totalAllotted === 0) {
+      lines.push(`Allotment: 0/${totalPans} PANs allotted — better luck next IPO! 🤞`);
+      return lines.join('\n');
+    }
+    const winners = ipoAllots
+      .filter(a => a.status === 'allotted')
+      .map(a => {
+        const p = D.pan(a.pan);
+        return `${p?.holder || 'Allottee'} (${labelOf(a.category)})`;
+      });
+    const shownWinners = winners.slice(0, 6).join(', ') + (winners.length > 6 ? ` +${winners.length - 6} more` : '');
+    lines.push(`Allotment: ${totalAllotted}/${totalPans} PAN${totalPans === 1 ? '' : 's'} allotted 🎉`);
+    if (shownWinners) lines.push(`Allotted: ${shownWinners}`);
+    const wholeProfit = totalNet + totalBonus;
+    if (wholeProfit === 0) {
+      lines.push('Net profit: ₹0 (sold at cost — no payouts)');
+      return lines.join('\n');
+    }
+    lines.push(`Net profit: *${f(wholeProfit)}* (after tax & charges)`);
+    if (totalBonus > 0) lines.push(`Pool split: ${f(totalNet)} · Allottee bonus: ${f(totalBonus)}`);
+    if (isSME) {
+      const mEntries = Object.entries(smeMemberShares)
+        .map(([mid, info]) => ({ name: D.member(mid)?.name || mid, pans: info.pans, total: (info.share || 0) + (smeMemberBonuses[mid] || 0) }))
+        .filter(x => x.total !== 0)
+        .sort((a, b) => b.total - a.total);
+      if (mEntries.length > 0) {
+        lines.push('Member shares:');
+        mEntries.forEach(x => lines.push(`• ${x.name}: *${f(x.total)}* (${x.pans} PAN${x.pans === 1 ? '' : 's'})`));
+      }
+    } else {
+      catData.filter(d => d.total > 0).forEach(d => {
+        const bonusNote = d.bonusTotal > 0 ? ` (+${f(d.bonusTotal)} allottee bonus)` : '';
+        lines.push(`• ${labelOf(d.cat)} (${d.allotted}/${d.total}): *${f(d.perPan)}*/PAN${bonusNote}`);
+      });
+    }
+    return lines.join('\n');
+  };
+
+  const copyWhatsappSummary = async () => {
+    const msg = buildWhatsappSummary();
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(msg);
+      else if (window.prompt) window.prompt('Copy WhatsApp summary:', msg);
+    } catch (e) {
+      try { if (window.prompt) window.prompt('Copy WhatsApp summary:', msg); } catch (_) {}
+    }
+    setCopiedSummary(true);
+    setTimeout(() => setCopiedSummary(false), 1800);
+  };
+
   // Build settlement rows and save to Supabase. Delegates the actual row/
   // panRow computation to window.buildFinalizePayload (db.js) -- the same
   // function the Settings screen's backfill repair reuses for every
@@ -476,30 +532,44 @@ function ProfitPooling({ navigate, id }) {
 
       {/* Settled banner */}
       {pool?.status === 'Settled' && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '13px 18px', background: 'var(--profit-soft)', borderRadius: 'var(--r-lg)', border: '1px solid var(--profit)' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '13px 18px', background: 'var(--profit-soft)', borderRadius: 'var(--r-lg)', border: '1px solid var(--profit)', flexWrap: 'wrap' }}>
           <Icon name="check" size={18} color="var(--profit)" />
-          <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ flex: 1, minWidth: 180 }}>
             <div style={{ fontSize: 13.5, fontWeight: 800, color: 'var(--profit)' }}>This pool is fully settled</div>
             <div style={{ fontSize: 12, color: 'var(--ink-3)' }}>All payouts have been distributed. This pool is read-only.</div>
           </div>
-          <Button variant="ghost" size="sm" icon="ledger" onClick={() => navigate('settlement', { id: sel })}>View ledger</Button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <Button variant="ghost" size="sm" icon={copiedSummary ? 'check' : 'copy'} onClick={copyWhatsappSummary}>
+              {copiedSummary ? 'Copied summary' : 'Copy WhatsApp summary'}
+            </Button>
+            <Button variant="ghost" size="sm" icon="ledger" onClick={() => navigate('settlement', { id: sel })}>View ledger</Button>
+          </div>
         </div>
       )}
 
       {/* Top quick-action bar so admin doesn't need to scroll past category breakdowns */}
-      {totalAllotted > 0 && pool?.status !== 'Settled' && (() => {
+      {pool?.status !== 'Settled' && totalPans > 0 && (() => {
         const noProfit = totalNet === 0 && totalBonus === 0;
         const hasLedgerRows = D.settlements.some(s => s.ipo === sel);
         return (
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '10px 16px', background: 'var(--surface)', borderRadius: 'var(--r-md)', border: '1px solid var(--border)', flexWrap: 'wrap' }}>
             <div style={{ fontSize: 12.5, color: 'var(--ink-2)', fontWeight: 600 }}>
-              {hasLedgerRows ? 'Settlement ledger generated for this IPO.' : (noProfit ? 'Allotted shares sold at cost — ready to mark settled.' : 'Split reviewed? Finalize payouts to generate the settlement ledger.')}
+              {totalAllotted === 0
+                ? 'No allotments recorded for this IPO.'
+                : hasLedgerRows
+                  ? 'Settlement ledger generated for this IPO.'
+                  : (noProfit ? 'Allotted shares sold at cost — ready to mark settled.' : 'Split reviewed? Finalize payouts or share the summary.')}
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              {hasLedgerRows && <Button variant="ghost" size="sm" icon="ledger" onClick={() => navigate('settlement', { id: sel })}>View ledger ›</Button>}
-              <Button variant={noProfit ? 'ghost' : 'primary'} size="sm" icon="check" onClick={() => setConfirmFinal(true)}>
-                {noProfit ? 'Mark settled ›' : hasLedgerRows ? 'Re-finalize ›' : 'Finalize payouts ›'}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <Button variant="ghost" size="sm" icon={copiedSummary ? 'check' : 'copy'} onClick={copyWhatsappSummary}>
+                {copiedSummary ? 'Copied summary' : 'Copy WhatsApp summary'}
               </Button>
+              {totalAllotted > 0 && hasLedgerRows && <Button variant="ghost" size="sm" icon="ledger" onClick={() => navigate('settlement', { id: sel })}>View ledger ›</Button>}
+              {totalAllotted > 0 && (
+                <Button variant={noProfit ? 'ghost' : 'primary'} size="sm" icon="check" onClick={() => setConfirmFinal(true)}>
+                  {noProfit ? 'Mark settled ›' : hasLedgerRows ? 'Re-finalize ›' : 'Finalize payouts ›'}
+                </Button>
+              )}
             </div>
           </div>
         );

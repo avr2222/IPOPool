@@ -648,11 +648,25 @@ async function run() {
     check('SettlementLedger bulk confirmation modal displays counts and Cancel/Confirm buttons',
       /Mark all pending payouts paid\?/.test(collectText(settleConfirmTree)) && /Yes, mark all paid/.test(collectText(settleConfirmTree)));
 
-    // ProfitPooling: top shortcut + unique member count in confirmFinal + neutral total===0 MemberIpoModal
+    // ProfitPooling: top shortcut + WhatsApp summary copy + unique member count in confirmFinal + neutral total===0 MemberIpoModal
     env.rt.reset();
+    let copiedWa = '';
+    env.win.navigator.clipboard = { writeText: async (txt) => { copiedWa = txt; } };
     const poolTree = renderNode(React.createElement(ProfitPooling, { navigate: () => {}, id: 'ipo-listed' }));
     const topFinBtn = findNodes(poolTree, n => n.tag === 'button' && /Re-finalize ›|Finalize payouts ›/.test(collectText(n)))[0];
-    check('ProfitPooling renders top quick-action finalize/ledger shortcut', !!topFinBtn && /View ledger ›/.test(collectText(poolTree)));
+    const copyWaBtn = findNodes(poolTree, n => n.tag === 'button' && /Copy WhatsApp summary/.test(collectText(n)))[0];
+    check('ProfitPooling renders top quick-action finalize/ledger shortcut and Copy WhatsApp summary',
+      !!topFinBtn && !!copyWaBtn && /View ledger ›/.test(collectText(poolTree)));
+    await copyWaBtn.props.onClick();
+    const poolAfterCopyTxt = collectText(renderNode(React.createElement(ProfitPooling, { navigate: () => {}, id: 'ipo-listed' })));
+    check('Copy WhatsApp summary writes formatted allotment & profit split to clipboard',
+      /Copied summary/.test(poolAfterCopyTxt)
+      && /\*Listed Co\* \(Mainboard IPO\)/.test(copiedWa)
+      && /Allotment: 1\/3 PANs allotted/.test(copiedWa)
+      && /Asha Self \(Retail\)/.test(copiedWa)
+      && /Net profit: \*₹1,200\*/.test(copiedWa)
+      && /• Retail \(1\/2\): \*₹600\*\/PAN/.test(copiedWa),
+      copiedWa);
     topFinBtn.props.onClick();
     const poolConfirmTree = renderNode(React.createElement(ProfitPooling, { navigate: () => {}, id: 'ipo-listed' }));
     const poolConfirmTxt = collectText(poolConfirmTree);
