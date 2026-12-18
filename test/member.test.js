@@ -631,26 +631,60 @@ async function run() {
       },
     };
 
-    // SettlementLedger: exercises UpiPay (no inspectMember ReferenceError!), Copy plan (WhatsApp table), missing phone hint, search & bulk confirm modal
+    // shortWaName avoids awkward mid-word ellipsis
+    check('shortWaName compacts long full names to First L. without ... truncation',
+      env.win.shortWaName('Ajay Boyapati', 11) === 'Ajay B.'
+      && env.win.shortWaName('Karthik Adapala', 12) === 'Karthik A.');
+
+    // Wire a lightweight 2D canvas mock to test SummaryCardPng.render + copyOrDownload end-to-end
+    const canvasDraws = [];
+    const origCreateEl = env.doc.createElement;
+    env.doc.createElement = (tag) => {
+      if (tag !== 'canvas') return origCreateEl(tag);
+      return {
+        width: 0, height: 0,
+        getContext: () => ({
+          createLinearGradient: () => ({ addColorStop() {} }),
+          measureText: (t) => ({ width: String(t).length * 7 }),
+          fillRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, quadraticCurveTo() {}, closePath() {},
+          fill() {}, stroke() {}, save() {}, restore() {}, clip() {}, scale() {},
+          fillText: (t) => canvasDraws.push(String(t)),
+        }),
+        toBlob: (cb) => cb({ size: 128, type: 'image/png' }),
+      };
+    };
+    let copiedBlob = null;
+    env.win.ClipboardItem = function(obj) { this.obj = obj; };
+
+    // SettlementLedger: exercises UpiPay (no inspectMember ReferenceError!), Copy text (WhatsApp table), Copy image (PNG), missing phone hint, search & bulk confirm modal
     let copiedPlan = '';
-    env.win.navigator.clipboard = { writeText: async (txt) => { copiedPlan = txt; } };
+    env.win.navigator.clipboard = {
+      writeText: async (txt) => { copiedPlan = txt; },
+      write: async (items) => { copiedBlob = await items[0].obj['image/png']; },
+    };
     const settleTree = renderNode(React.createElement(SettlementLedger, { navigate: () => {}, id: 'ipo-listed' }));
     const settleTxt = collectText(settleTree);
-    check('SettlementLedger renders UpiPay + Copy plan + missing phone hint + Search member without UpiPay ReferenceError',
+    check('SettlementLedger renders UpiPay + Copy text + Copy image + missing phone hint + Search member without UpiPay ReferenceError',
       /Pay via UPI/.test(settleTxt)
-      && /Copy plan/.test(settleTxt)
+      && /Copy text/.test(settleTxt)
+      && /Copy image/.test(settleTxt)
       && /No phone — add in Members/.test(settleTxt)
       && findNodes(settleTree, n => n.tag === 'input' && n.props['aria-label'] === 'Search member').length === 1,
       settleTxt.slice(0, 400));
-    const copyPlanBtn = findNodes(settleTree, n => n.tag === 'button' && /Copy plan/.test(collectText(n)))[0];
+    const copyPlanBtn = findNodes(settleTree, n => n.tag === 'button' && /Copy text/.test(collectText(n)))[0];
     copyPlanBtn.props.onClick();
-    check('TransferPlanCard Copy plan formats transfer table inside WhatsApp code block with UPI IDs',
+    check('TransferPlanCard Copy text includes IPO name + aligned transfer table + UPI IDs',
       /```/.test(copiedPlan)
+      && /\*Listed Co · Minimal transfer plan\*/.test(copiedPlan)
       && /From\s+To\s+Amount/.test(copiedPlan)
       && /Asha\s+->\s+Venkat\s+₹600/.test(copiedPlan)
       && /Total \(1\)\s+₹600/.test(copiedPlan)
       && /UPI IDs: Venkat: venkat@okicici/.test(copiedPlan),
       copiedPlan);
+    const copyPlanImgBtn = findNodes(settleTree, n => n.tag === 'button' && /Copy image/.test(collectText(n)))[0];
+    await copyPlanImgBtn.props.onClick();
+    check('TransferPlanCard Copy image renders PNG card via SummaryCardPng and copies PNG blob',
+      copiedBlob && copiedBlob.type === 'image/png' && canvasDraws.some(t => /Listed Co/.test(t)) && canvasDraws.some(t => /Asha/.test(t)));
 
     const markAllBtn = findNodes(settleTree, n => n.tag === 'button' && /Mark all paid \(2\)/.test(collectText(n)))[0];
     check('SettlementLedger Mark all paid opens confirmation modal before bulk marking', !!markAllBtn);
@@ -659,19 +693,26 @@ async function run() {
     check('SettlementLedger bulk confirmation modal displays counts and Cancel/Confirm buttons',
       /Mark all pending payouts paid\?/.test(collectText(settleConfirmTree)) && /Yes, mark all paid/.test(collectText(settleConfirmTree)));
 
-    // ProfitPooling: top shortcut + WhatsApp summary copy + unique member count in confirmFinal + neutral total===0 MemberIpoModal
+    // ProfitPooling: top shortcut + WhatsApp summary Copy text & Copy image + unique member count in confirmFinal + neutral total===0 MemberIpoModal
     env.rt.reset();
     let copiedWa = '';
-    env.win.navigator.clipboard = { writeText: async (txt) => { copiedWa = txt; } };
+    copiedBlob = null;
+    canvasDraws.length = 0;
+    env.win.navigator.clipboard = {
+      writeText: async (txt) => { copiedWa = txt; },
+      write: async (items) => { copiedBlob = await items[0].obj['image/png']; },
+    };
     const poolTree = renderNode(React.createElement(ProfitPooling, { navigate: () => {}, id: 'ipo-listed' }));
     const topFinBtn = findNodes(poolTree, n => n.tag === 'button' && /Re-finalize ›|Finalize payouts ›/.test(collectText(n)))[0];
-    const copyWaBtn = findNodes(poolTree, n => n.tag === 'button' && /Copy WhatsApp summary/.test(collectText(n)))[0];
-    check('ProfitPooling renders top quick-action finalize/ledger shortcut and Copy WhatsApp summary',
-      !!topFinBtn && !!copyWaBtn && /View ledger ›/.test(collectText(poolTree)));
+    const copyWaBtn = findNodes(poolTree, n => n.tag === 'button' && /Copy text/.test(collectText(n)))[0];
+    const copyPoolImgBtn = findNodes(poolTree, n => n.tag === 'button' && /Copy image/.test(collectText(n)))[0];
+    check('ProfitPooling renders top quick-action finalize/ledger shortcut, Copy text, and Copy image',
+      !!topFinBtn && !!copyWaBtn && !!copyPoolImgBtn && /View ledger ›/.test(collectText(poolTree)));
     await copyWaBtn.props.onClick();
+    await copyPoolImgBtn.props.onClick();
     const poolAfterCopyTxt = collectText(renderNode(React.createElement(ProfitPooling, { navigate: () => {}, id: 'ipo-listed' })));
-    check('Copy WhatsApp summary writes formatted allotment, Category & Profit table, and Member payouts table',
-      /Copied summary/.test(poolAfterCopyTxt)
+    check('Copy text writes formatted allotment, Category & Profit table, and Member payouts table',
+      /Copied text/.test(poolAfterCopyTxt)
       && /\*Listed Co\* \(Mainboard IPO\)/.test(copiedWa)
       && /Issue: ₹100 · List avg: ₹200 \(\+100%\)/.test(copiedWa)
       && /Allotted \(1\/3\): Asha Self \(Retail\)/.test(copiedWa)
@@ -683,6 +724,8 @@ async function run() {
       && /\*Member payouts\*/.test(copiedWa)
       && /Asha\s+2\s+₹600/.test(copiedWa),
       copiedWa);
+    check('ProfitPooling Copy image renders PNG scorecard via SummaryCardPng with tables and badges',
+      /Copied PNG/.test(poolAfterCopyTxt) && copiedBlob && copiedBlob.type === 'image/png' && canvasDraws.some(t => /Category & Profit Split/.test(t)) && canvasDraws.some(t => /Member Payouts/.test(t)));
     topFinBtn.props.onClick();
     const poolConfirmTree = renderNode(React.createElement(ProfitPooling, { navigate: () => {}, id: 'ipo-listed' }));
     const poolConfirmTxt = collectText(poolConfirmTree);

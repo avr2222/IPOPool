@@ -8,7 +8,7 @@
 //     revalidate so refreshes serve instantly from cache while refreshing in
 //     the background; bumping CACHE on deploy pre-caches the new bundles.
 //   - Supabase API & other cross-origin APIs: network-only (never cached).
-const CACHE = 'ipo-pool-v84';
+const CACHE = 'ipo-pool-v85';
 
 const APP_ASSETS = [
   './',

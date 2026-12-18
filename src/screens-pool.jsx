@@ -299,10 +299,11 @@ function ProfitPooling({ navigate, id }) {
   const [confirmFinal, setConfirmFinal] = useState(false);
   const [inspectMember, setInspectMember] = useState(null);
   const [copiedSummary, setCopiedSummary] = useState(false);
+  const [pngStatus, setPngStatus] = useState(''); // '' | 'copied' | 'downloaded'
   const effectiveShow = showSettled || activeTabPools.length === 0;
   const visiblePools  = effectiveShow ? [...activeTabPools, ...settledPools] : activeTabPools;
 
-  useEffect(() => { setCopiedSummary(false); }, [sel]);
+  useEffect(() => { setCopiedSummary(false); setPngStatus(''); }, [sel]);
 
   useEffect(() => {
     if (!confirmFinal) return;
@@ -500,6 +501,105 @@ function ProfitPooling({ navigate, id }) {
     return lines.join('\n');
   };
 
+  const buildSummaryCardSpec = () => {
+    const labelOf = c => (isSME && c === 'Retail') ? 'Individual' : (CAT_META[c]?.label || c);
+    const allottedRows = ipoAllots.filter(a => a.status === 'allotted');
+    let shSum = 0, valSum = 0;
+    allottedRows.forEach(a => { if (a.sellPrice > 0 && a.shares > 0) { shSum += a.shares; valSum += a.sellPrice * a.shares; } });
+    const avgSell = shSum > 0 ? Math.round(valSum / shSum) : 0;
+    const pct = (ipo.bandHigh > 0 && avgSell > 0) ? Math.round((avgSell - ipo.bandHigh) / ipo.bandHigh * 1000) / 10 : null;
+    const subParts = [`${ipo.type} IPO`, `${totalAllotted}/${totalPans} allotted`];
+    if (ipo.bandHigh > 0) subParts.push(`Issue ₹${ipo.bandHigh}`);
+    if (avgSell > 0) subParts.push(`List avg ₹${avgSell} (${pct >= 0 ? '+' : ''}${pct}%)`);
+
+    const wholeProfit = totalNet + totalBonus;
+    const grossTotal = catData.reduce((s, d) => s + (d.gross || 0), 0);
+    const taxBrokTotal = catData.reduce((s, d) => s + (d.stcgAmt || 0) + (d.brok || 0), 0);
+
+    const kpis = [
+      { label: 'Net profit', value: f(wholeProfit), tone: wholeProfit > 0 ? 'profit' : wholeProfit < 0 ? 'loss' : 'ink' },
+      { label: 'Pool split', value: f(totalNet), tone: 'ink' },
+    ];
+    if (totalBonus > 0) kpis.push({ label: 'Allottee bonus', value: f(totalBonus), tone: 'warn' });
+    kpis.push({ label: 'PANs allotted', value: `${totalAllotted}/${totalPans}`, tone: 'brand' });
+
+    const sections = [];
+    if (totalAllotted > 0) {
+      const catHeaders = isSME ? ['Category', 'Allotted', 'Gross', 'Net Profit'] : ['Category', 'Allotted', 'Share / PAN', 'Net Profit'];
+      const catRows = catData.filter(d => d.total > 0).map(d => (
+        isSME
+          ? [labelOf(d.cat), `${d.allotted}/${d.total}`, f(d.gross || 0), { text: f(d.net), tone: d.net > 0 ? 'profit' : d.net < 0 ? 'loss' : 'muted', bold: true }]
+          : [labelOf(d.cat), `${d.allotted}/${d.total}`, { text: f(d.perPan), bold: d.perPan !== 0 }, { text: f(d.net), tone: d.net > 0 ? 'profit' : d.net < 0 ? 'loss' : 'muted', bold: true }]
+      ));
+      const catFoot = [['Gross gain', '', '', f(grossTotal)]];
+      if (taxBrokTotal > 0) catFoot.push(['Tax & brokerage', '', '', { text: '-' + f(taxBrokTotal), tone: 'loss' }]);
+      if (totalBonus > 0) catFoot.push(['Allottee bonus', `${totalAllotted} PANs`, '', { text: f(totalBonus), tone: 'warn' }]);
+      catFoot.push(['Total net profit', `${totalAllotted}/${totalPans}`, '', { text: f(wholeProfit), tone: wholeProfit >= 0 ? 'profit' : 'loss', bold: true }]);
+
+      sections.push({
+        heading: 'Category & Profit Split',
+        headers: catHeaders,
+        aligns: ['l', 'r', 'r', 'r'],
+        colFracs: [0.30, 0.20, 0.25, 0.25],
+        rows: catRows,
+        footerRows: catFoot,
+      });
+
+      const memMap = {};
+      const addMem = (mid, pansCnt, shareAmt, bonusAmt) => {
+        if (!memMap[mid]) memMap[mid] = { mid, pans: 0, share: 0, bonus: 0 };
+        memMap[mid].pans += pansCnt || 0;
+        memMap[mid].share += shareAmt || 0;
+        memMap[mid].bonus += bonusAmt || 0;
+      };
+      if (isSME) {
+        Object.entries(smeMemberShares).forEach(([mid, info]) => addMem(mid, info.pans, info.share, smeMemberBonuses[mid] || 0));
+      } else {
+        catData.forEach(d => {
+          Object.entries(d.memberShares).forEach(([mid, info]) => addMem(mid, info.pans, info.share, (d.memberBonuses || {})[mid] || 0));
+        });
+      }
+      const memRows = Object.values(memMap)
+        .map(x => ({ ...x, name: D.member(x.mid)?.name || x.mid, total: x.share + x.bonus }))
+        .filter(x => x.total !== 0)
+        .sort((a, b) => b.total - a.total);
+      if (memRows.length > 0) {
+        sections.push({
+          heading: 'Member Payouts',
+          headers: ['Member', 'PANs', 'Pool Share', 'Bonus', 'Total Payout'],
+          aligns: ['l', 'r', 'r', 'r', 'r'],
+          colFracs: [0.34, 0.12, 0.18, 0.16, 0.20],
+          rows: memRows.map(x => [
+            x.name,
+            String(x.pans),
+            f(x.share),
+            x.bonus > 0 ? { text: '+' + f(x.bonus), tone: 'warn' } : { text: '—', tone: 'muted' },
+            { text: f(x.total), tone: x.total >= 0 ? 'profit' : 'loss', bold: true },
+          ]),
+        });
+      }
+    }
+
+    return {
+      title: ipo.name,
+      subtitle: subParts.join(' · '),
+      badges: allottedRows.map(a => `${D.pan(a.pan)?.holder || 'Allottee'} (${labelOf(a.category)})`),
+      kpis,
+      sections,
+      footnote: totalAllotted === 0 ? 'No PANs allotted in this IPO — better luck next time!' : 'Generated by IPO Pool',
+    };
+  };
+
+  const shareSummaryPng = async (forceDownload = false) => {
+    if (!window.SummaryCardPng) return;
+    const filename = `ipopool-${String(ipo?.short || 'summary').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.png`;
+    const mode = await window.SummaryCardPng.copyOrDownload(buildSummaryCardSpec(), filename, forceDownload);
+    if (mode === 'copied' || mode === 'downloaded') {
+      setPngStatus(mode);
+      setTimeout(() => setPngStatus(''), 2000);
+    }
+  };
+
   const copyWhatsappSummary = async () => {
     const msg = buildWhatsappSummary();
     try {
@@ -590,8 +690,12 @@ function ProfitPooling({ navigate, id }) {
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <Button variant="ghost" size="sm" icon={copiedSummary ? 'check' : 'copy'} onClick={copyWhatsappSummary}>
-              {copiedSummary ? 'Copied summary' : 'Copy WhatsApp summary'}
+              {copiedSummary ? 'Copied text' : 'Copy text'}
             </Button>
+            <Button variant="ghost" size="sm" icon={pngStatus ? 'check' : 'spark'} onClick={() => shareSummaryPng(false)}>
+              {pngStatus === 'copied' ? 'Copied PNG' : pngStatus === 'downloaded' ? 'Saved PNG' : 'Copy image'}
+            </Button>
+            <IconButton name="download" size={32} tip="Download PNG summary card" onClick={() => shareSummaryPng(true)} />
             <Button variant="ghost" size="sm" icon="ledger" onClick={() => navigate('settlement', { id: sel })}>View ledger</Button>
           </div>
         </div>
@@ -612,8 +716,12 @@ function ProfitPooling({ navigate, id }) {
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <Button variant="ghost" size="sm" icon={copiedSummary ? 'check' : 'copy'} onClick={copyWhatsappSummary}>
-                {copiedSummary ? 'Copied summary' : 'Copy WhatsApp summary'}
+                {copiedSummary ? 'Copied text' : 'Copy text'}
               </Button>
+              <Button variant="ghost" size="sm" icon={pngStatus ? 'check' : 'spark'} onClick={() => shareSummaryPng(false)}>
+                {pngStatus === 'copied' ? 'Copied PNG' : pngStatus === 'downloaded' ? 'Saved PNG' : 'Copy image'}
+              </Button>
+              <IconButton name="download" size={32} tip="Download PNG summary card" onClick={() => shareSummaryPng(true)} />
               {totalAllotted > 0 && hasLedgerRows && <Button variant="ghost" size="sm" icon="ledger" onClick={() => navigate('settlement', { id: sel })}>View ledger ›</Button>}
               {totalAllotted > 0 && (
                 <Button variant={noProfit ? 'ghost' : 'primary'} size="sm" icon="check" onClick={() => setConfirmFinal(true)}>

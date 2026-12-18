@@ -2674,6 +2674,17 @@ function waReminder(phone, text) {
   return 'https://wa.me/' + digits + (text ? '?text=' + encodeURIComponent(text) : '');
 }
 
+function shortWaName(name, max) {
+  var s = String(name == null ? '' : name).trim();
+  if (!max || s.length <= max) return s;
+  var parts = s.split(/\s+/);
+  if (parts.length >= 2) {
+    var compact = parts[0] + ' ' + parts[parts.length - 1][0] + '.';
+    if (compact.length <= max) return compact;
+  }
+  return s.slice(0, Math.max(1, max - 1)) + '.';
+}
+
 // Format a clean monospace table inside a WhatsApp ```code``` block so
 // columns stay aligned on phones (keeps cell lengths bounded via maxCols).
 function fmtWaTable(headers, rows, opts) {
@@ -2682,8 +2693,7 @@ function fmtWaTable(headers, rows, opts) {
   var maxCols = opts.maxCols || [];
   var gap = opts.gap != null ? opts.gap : '  ';
   var clip = function(val, max) {
-    var s = String(val == null ? '' : val);
-    return (max && s.length > max) ? s.slice(0, Math.max(1, max - 1)) + '…' : s;
+    return shortWaName(val, max);
   };
   var dataRows = rows.filter(function(r) { return Array.isArray(r); });
   var widths = headers.map(function(h, i) {
@@ -2712,6 +2722,7 @@ function fmtWaTable(headers, rows, opts) {
 
 window.buildUpiUri = buildUpiUri;
 window.waReminder  = waReminder;
+window.shortWaName = shortWaName;
 window.fmtWaTable  = fmtWaTable;
 
 // ── Apply-link share message ──────────────────────────────────────────────────
