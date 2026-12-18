@@ -2674,8 +2674,45 @@ function waReminder(phone, text) {
   return 'https://wa.me/' + digits + (text ? '?text=' + encodeURIComponent(text) : '');
 }
 
+// Format a clean monospace table inside a WhatsApp ```code``` block so
+// columns stay aligned on phones (keeps cell lengths bounded via maxCols).
+function fmtWaTable(headers, rows, opts) {
+  opts = opts || {};
+  var aligns = opts.aligns || headers.map(function() { return 'l'; });
+  var maxCols = opts.maxCols || [];
+  var gap = opts.gap != null ? opts.gap : '  ';
+  var clip = function(val, max) {
+    var s = String(val == null ? '' : val);
+    return (max && s.length > max) ? s.slice(0, Math.max(1, max - 1)) + '…' : s;
+  };
+  var dataRows = rows.filter(function(r) { return Array.isArray(r); });
+  var widths = headers.map(function(h, i) {
+    var m = maxCols[i] || 0;
+    var w = clip(h, m).length;
+    dataRows.forEach(function(r) {
+      var len = clip(r[i], m).length;
+      if (len > w) w = len;
+    });
+    return w;
+  });
+  var fmtRow = function(cells) {
+    return cells.map(function(c, i) {
+      var s = clip(c, maxCols[i] || 0);
+      return aligns[i] === 'r' ? s.padStart(widths[i], ' ') : s.padEnd(widths[i], ' ');
+    }).join(gap).replace(/\s+$/, '');
+  };
+  var lineLen = widths.reduce(function(a, b) { return a + b; }, 0) + gap.length * Math.max(0, widths.length - 1);
+  var rule = '-'.repeat(lineLen);
+  var out = [fmtRow(headers), rule];
+  rows.forEach(function(r) {
+    out.push(Array.isArray(r) ? fmtRow(r) : rule);
+  });
+  return '```\n' + out.join('\n') + '\n```';
+}
+
 window.buildUpiUri = buildUpiUri;
 window.waReminder  = waReminder;
+window.fmtWaTable  = fmtWaTable;
 
 // ── Apply-link share message ──────────────────────────────────────────────────
 // Smallest lots that qualify for a category, given one lot's value (lot_size ×

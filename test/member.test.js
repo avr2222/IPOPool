@@ -631,7 +631,9 @@ async function run() {
       },
     };
 
-    // SettlementLedger: exercises UpiPay (no inspectMember ReferenceError!), Copy plan, missing phone hint, search & bulk confirm modal
+    // SettlementLedger: exercises UpiPay (no inspectMember ReferenceError!), Copy plan (WhatsApp table), missing phone hint, search & bulk confirm modal
+    let copiedPlan = '';
+    env.win.navigator.clipboard = { writeText: async (txt) => { copiedPlan = txt; } };
     const settleTree = renderNode(React.createElement(SettlementLedger, { navigate: () => {}, id: 'ipo-listed' }));
     const settleTxt = collectText(settleTree);
     check('SettlementLedger renders UpiPay + Copy plan + missing phone hint + Search member without UpiPay ReferenceError',
@@ -640,6 +642,15 @@ async function run() {
       && /No phone — add in Members/.test(settleTxt)
       && findNodes(settleTree, n => n.tag === 'input' && n.props['aria-label'] === 'Search member').length === 1,
       settleTxt.slice(0, 400));
+    const copyPlanBtn = findNodes(settleTree, n => n.tag === 'button' && /Copy plan/.test(collectText(n)))[0];
+    copyPlanBtn.props.onClick();
+    check('TransferPlanCard Copy plan formats transfer table inside WhatsApp code block with UPI IDs',
+      /```/.test(copiedPlan)
+      && /From\s+To\s+Amount/.test(copiedPlan)
+      && /Asha\s+->\s+Venkat\s+₹600/.test(copiedPlan)
+      && /Total \(1\)\s+₹600/.test(copiedPlan)
+      && /UPI IDs: Venkat: venkat@okicici/.test(copiedPlan),
+      copiedPlan);
 
     const markAllBtn = findNodes(settleTree, n => n.tag === 'button' && /Mark all paid \(2\)/.test(collectText(n)))[0];
     check('SettlementLedger Mark all paid opens confirmation modal before bulk marking', !!markAllBtn);
@@ -659,13 +670,18 @@ async function run() {
       !!topFinBtn && !!copyWaBtn && /View ledger ›/.test(collectText(poolTree)));
     await copyWaBtn.props.onClick();
     const poolAfterCopyTxt = collectText(renderNode(React.createElement(ProfitPooling, { navigate: () => {}, id: 'ipo-listed' })));
-    check('Copy WhatsApp summary writes formatted allotment & profit split to clipboard',
+    check('Copy WhatsApp summary writes formatted allotment, Category & Profit table, and Member payouts table',
       /Copied summary/.test(poolAfterCopyTxt)
       && /\*Listed Co\* \(Mainboard IPO\)/.test(copiedWa)
-      && /Allotment: 1\/3 PANs allotted/.test(copiedWa)
-      && /Asha Self \(Retail\)/.test(copiedWa)
-      && /Net profit: \*₹1,200\*/.test(copiedWa)
-      && /• Retail \(1\/2\): \*₹600\*\/PAN/.test(copiedWa),
+      && /Issue: ₹100 · List avg: ₹200 \(\+100%\)/.test(copiedWa)
+      && /Allotted \(1\/3\): Asha Self \(Retail\)/.test(copiedWa)
+      && /\*Category & Profit\*/.test(copiedWa)
+      && /```/.test(copiedWa)
+      && /Retail\s+1\/2\s+₹600\s+₹1,200/.test(copiedWa)
+      && /Gross\s+₹1,500/.test(copiedWa)
+      && /Tax&brok\s+-₹300/.test(copiedWa)
+      && /\*Member payouts\*/.test(copiedWa)
+      && /Asha\s+2\s+₹600/.test(copiedWa),
       copiedWa);
     topFinBtn.props.onClick();
     const poolConfirmTree = renderNode(React.createElement(ProfitPooling, { navigate: () => {}, id: 'ipo-listed' }));

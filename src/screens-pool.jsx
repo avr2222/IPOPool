@@ -412,41 +412,91 @@ function ProfitPooling({ navigate, id }) {
   const buildWhatsappSummary = () => {
     const labelOf = c => (isSME && c === 'Retail') ? 'Individual' : (CAT_META[c]?.label || c);
     const lines = [`*${ipo.name}* (${ipo.type} IPO)`];
+
+    const allottedRows = ipoAllots.filter(a => a.status === 'allotted');
+    if (ipo.bandHigh > 0) {
+      let shSum = 0, valSum = 0;
+      allottedRows.forEach(a => {
+        if (a.sellPrice > 0 && a.shares > 0) { shSum += a.shares; valSum += a.sellPrice * a.shares; }
+      });
+      const avgSell = shSum > 0 ? Math.round(valSum / shSum) : 0;
+      const pct = avgSell > 0 ? Math.round((avgSell - ipo.bandHigh) / ipo.bandHigh * 1000) / 10 : null;
+      lines.push(avgSell > 0
+        ? `Issue: ₹${ipo.bandHigh} · List avg: ₹${avgSell} (${pct >= 0 ? '+' : ''}${pct}%)`
+        : `Issue: ₹${ipo.bandHigh}`);
+    }
+
     if (totalAllotted === 0) {
-      lines.push(`Allotment: 0/${totalPans} PANs allotted — better luck next IPO! 🤞`);
+      lines.push(`Allotted: 0/${totalPans} PANs — better luck next IPO! 🤞`);
       return lines.join('\n');
     }
-    const winners = ipoAllots
-      .filter(a => a.status === 'allotted')
-      .map(a => {
-        const p = D.pan(a.pan);
-        return `${p?.holder || 'Allottee'} (${labelOf(a.category)})`;
-      });
+
+    const winners = allottedRows.map(a => {
+      const p = D.pan(a.pan);
+      return `${p?.holder || 'Allottee'} (${labelOf(a.category)})`;
+    });
     const shownWinners = winners.slice(0, 6).join(', ') + (winners.length > 6 ? ` +${winners.length - 6} more` : '');
-    lines.push(`Allotment: ${totalAllotted}/${totalPans} PAN${totalPans === 1 ? '' : 's'} allotted 🎉`);
-    if (shownWinners) lines.push(`Allotted: ${shownWinners}`);
+    lines.push(`Allotted (${totalAllotted}/${totalPans}): ${shownWinners}`);
+
     const wholeProfit = totalNet + totalBonus;
     if (wholeProfit === 0) {
       lines.push('Net profit: ₹0 (sold at cost — no payouts)');
       return lines.join('\n');
     }
-    lines.push(`Net profit: *${f(wholeProfit)}* (after tax & charges)`);
-    if (totalBonus > 0) lines.push(`Pool split: ${f(totalNet)} · Allottee bonus: ${f(totalBonus)}`);
+
+    const grossTotal = catData.reduce((s, d) => s + (d.gross || 0), 0);
+    const taxBrokTotal = catData.reduce((s, d) => s + (d.stcgAmt || 0) + (d.brok || 0), 0);
+
+    const catHeaders = isSME ? ['Cat', 'Allot', 'Gross', 'Net'] : ['Cat', 'Allot', '/PAN', 'Net'];
+    const catRows = catData.filter(d => d.total > 0).map(d => (
+      isSME
+        ? [labelOf(d.cat), `${d.allotted}/${d.total}`, f(d.gross || 0), f(d.net)]
+        : [labelOf(d.cat), `${d.allotted}/${d.total}`, f(d.perPan), f(d.net)]
+    ));
+    catRows.push('---');
+    catRows.push(['Gross', '', '', f(grossTotal)]);
+    if (taxBrokTotal > 0) catRows.push(['Tax&brok', '', '', '-' + f(taxBrokTotal)]);
+    if (totalBonus > 0) catRows.push(['Bonus', String(totalAllotted), '', f(totalBonus)]);
+    catRows.push(['Pool', `${totalAllotted}/${totalPans}`, '', f(totalNet)]);
+    catRows.push(['Total', '', '', f(wholeProfit)]);
+
+    lines.push('');
+    lines.push('*Category & Profit*');
+    lines.push(window.fmtWaTable(catHeaders, catRows, { aligns: ['l', 'r', 'r', 'r'], maxCols: [10, 6, 8, 9], gap: ' ' }));
+
+    // Combined member payout table across all categories
+    const memMap = {};
+    const addMem = (mid, pansCnt, shareAmt, bonusAmt) => {
+      if (!memMap[mid]) memMap[mid] = { mid, pans: 0, share: 0, bonus: 0 };
+      memMap[mid].pans += pansCnt || 0;
+      memMap[mid].share += shareAmt || 0;
+      memMap[mid].bonus += bonusAmt || 0;
+    };
     if (isSME) {
-      const mEntries = Object.entries(smeMemberShares)
-        .map(([mid, info]) => ({ name: D.member(mid)?.name || mid, pans: info.pans, total: (info.share || 0) + (smeMemberBonuses[mid] || 0) }))
-        .filter(x => x.total !== 0)
-        .sort((a, b) => b.total - a.total);
-      if (mEntries.length > 0) {
-        lines.push('Member shares:');
-        mEntries.forEach(x => lines.push(`• ${x.name}: *${f(x.total)}* (${x.pans} PAN${x.pans === 1 ? '' : 's'})`));
-      }
+      Object.entries(smeMemberShares).forEach(([mid, info]) => addMem(mid, info.pans, info.share, smeMemberBonuses[mid] || 0));
     } else {
-      catData.filter(d => d.total > 0).forEach(d => {
-        const bonusNote = d.bonusTotal > 0 ? ` (+${f(d.bonusTotal)} allottee bonus)` : '';
-        lines.push(`• ${labelOf(d.cat)} (${d.allotted}/${d.total}): *${f(d.perPan)}*/PAN${bonusNote}`);
+      catData.forEach(d => {
+        Object.entries(d.memberShares).forEach(([mid, info]) => {
+          addMem(mid, info.pans, info.share, (d.memberBonuses || {})[mid] || 0);
+        });
       });
     }
+    const memRows = Object.values(memMap)
+      .map(x => ({ ...x, name: D.member(x.mid)?.name || x.mid, total: x.share + x.bonus }))
+      .filter(x => x.total !== 0)
+      .sort((a, b) => b.total - a.total);
+    if (memRows.length > 0) {
+      const hasAnyBonus = memRows.some(x => x.bonus > 0);
+      lines.push('');
+      lines.push('*Member payouts*');
+      lines.push(window.fmtWaTable(
+        ['Member', 'PANs', 'Total'],
+        memRows.map(x => [x.name, String(x.pans), f(x.total) + (x.bonus > 0 ? '*' : '')]),
+        { aligns: ['l', 'r', 'r'], maxCols: [13, 4, 11], gap: '  ' }
+      ));
+      if (hasAnyBonus) lines.push('_* includes allotted-PAN bonus_');
+    }
+
     return lines.join('\n');
   };
 

@@ -66,14 +66,33 @@ function TransferPlanCard({ D, f, transferPlan, netPositions, title, subtitle, n
   const [copiedPlan, setCopiedPlan] = useState(false);
   if (!transferPlan.length) return null;
   const copyPlan = () => {
-    const lines = transferPlan.map(t => {
+    const items = transferPlan.map(t => {
       const payer = D.member(t.from);
       const receiver = D.member(t.to);
-      if (!payer || !receiver) return null;
-      return `${payer.name} → ${receiver.name}: ${f(t.amount)}${receiver.upiId ? ` (${receiver.upiId})` : ''}`;
+      return (payer && receiver) ? { payer, receiver, amount: t.amount } : null;
     }).filter(Boolean);
+    if (!items.length) return;
+    const totalAmt = items.reduce((s, x) => s + x.amount, 0);
+    const tableRows = items.map(x => [x.payer.name, '->', x.receiver.name, f(x.amount)]);
+    tableRows.push('---');
+    tableRows.push([`Total (${items.length})`, '', '', f(totalAmt)]);
+    const out = [
+      `*${title}* (${items.length} transfer${items.length === 1 ? '' : 's'})`,
+      window.fmtWaTable(['From', '', 'To', 'Amount'], tableRows, { aligns: ['l', 'l', 'l', 'r'], maxCols: [11, 2, 11, 9], gap: ' ' }),
+    ];
+    const upiSeen = new Set();
+    const upiList = [];
+    items.forEach(x => {
+      if (x.receiver.upiId && !upiSeen.has(x.receiver.id)) {
+        upiSeen.add(x.receiver.id);
+        upiList.push(`${x.receiver.name}: ${x.receiver.upiId}`);
+      }
+    });
+    if (upiList.length > 0) out.push('UPI IDs: ' + upiList.join(' · '));
+    const msg = out.join('\n');
     try {
-      navigator.clipboard.writeText(lines.join('\n'));
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(msg);
+      else if (window.prompt) window.prompt('Copy transfer plan:', msg);
       setCopiedPlan(true);
       setTimeout(() => setCopiedPlan(false), 1500);
     } catch (e) {}
