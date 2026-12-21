@@ -122,6 +122,45 @@ function MemberPortal({ ipoId, dark, onToggleDark, onSwitchToAdmin }) {
     setGridPromise(window.MemberAPI.ipoApplicants(session, ipoId));
   }, [applyMode, ipoId, session && session.key]);
 
+  // Refresh the member's active PAN list in the background so newly added or
+  // updated family PANs appear on already-logged-in phones without logging out.
+  useEffect(() => {
+    if (!session || !session.token || !window.MemberAPI || !window.MemberAPI.syncPans) return;
+    let alive = true;
+    window.MemberAPI.syncPans(session).then(fresh => {
+      if (!alive || !fresh || !Array.isArray(fresh.pans)) return;
+      setSession(prev => {
+        if (!prev) return prev;
+        const nextMemberId = fresh.member_id || prev.memberId;
+        const nextHolder   = fresh.login_holder != null ? fresh.login_holder : (prev.holder || '');
+        const nextIsHead   = fresh.is_head != null ? !!fresh.is_head : !!prev.isHead;
+        const changed = JSON.stringify(prev.pans || []) !== JSON.stringify(fresh.pans)
+          || prev.name !== fresh.name
+          || !!prev.isHead !== nextIsHead
+          || (prev.holder || '') !== nextHolder;
+        if (!changed) return prev;
+        const merged = {
+          ...prev,
+          memberId: nextMemberId,
+          name: fresh.name || prev.name,
+          holder: nextHolder,
+          isHead: nextIsHead,
+          pans: fresh.pans,
+          key: prev.key,
+        };
+        try {
+          const { key, ...toStore } = merged;
+          localStorage.setItem(MEMBER_SESSION_KEY, JSON.stringify(toStore));
+        } catch (e) {}
+        if (JSON.stringify(prev.pans || []) !== JSON.stringify(fresh.pans)) {
+          try { localStorage.removeItem(memberSummaryCacheKey(prev)); } catch (e) {}
+        }
+        return merged;
+      });
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, [session && session.key, applyMode, ipoId, refreshNonce]);
+
   const forget = () => {
     try { localStorage.removeItem(MEMBER_SESSION_KEY); } catch (e) {}
     try { sessionStorage.removeItem(MEMBER_SESSION_KEY); } catch (e) {}
@@ -1576,6 +1615,7 @@ function MemberApply({ ipo, ipoId, session, appsPromise, gridPromise, onSubmitte
     return init;
   });
   const [appliedIds, setAppliedIds] = useState({});   // { [panId]: allot_status } — already-applied PANs
+  const [existingApps, setExistingApps] = useState(null);
   const [loading, setLoading] = useState(true);
   const [saving,  setSaving]  = useState(false);
   const [err,     setErr]     = useState('');
@@ -1590,24 +1630,52 @@ function MemberApply({ ipo, ipoId, session, appsPromise, gridPromise, onSubmitte
     const req = appsPromise || window.MemberAPI.myIpoApplications(session, targetIpoId);
     req.then(existing => {
         if (!alive) return;
+        const list = existing || [];
         const applied = {};
+        const byPan = {};
+        list.forEach(a => {
+          applied[a.pan_id] = a.allot_status || 'pending';
+          byPan[a.pan_id] = a;
+        });
+        setAppliedIds(applied);
+        setExistingApps(byPan);
         setRows(prev => {
           const next = { ...prev };
-          (existing || []).forEach(a => {
-            applied[a.pan_id] = a.allot_status || 'pending';
+          list.forEach(a => {
             // Keep whatever category the saved application already has — including
             // a legacy 'SME' value from before this app split SME into Retail/
             // sHNI/bHNI — rather than silently rewriting it under the member.
-            if (next[a.pan_id]) next[a.pan_id] = { on: true, category: a.category || 'Retail', lots: a.lots || 1 };
+            next[a.pan_id] = { on: true, category: a.category || 'Retail', lots: a.lots || 1 };
           });
           return next;
         });
-        setAppliedIds(applied);
         setLoading(false);
       })
       .catch(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
   }, [ipo && ipo.id, ipoId, session.key, appsPromise]);
+
+  // If session.pans refreshes in the background (adding a new family PAN like
+  // Spouse), initialize rows for the newly arrived PANs and apply any saved
+  // application for them without disturbing user edits on existing PANs.
+  const pansSig = pans.map(p => p.id).join(',');
+  useEffect(() => {
+    const smeMax = window.SME_INDIVIDUAL_MAX_LOTS || SME_INDIVIDUAL_MAX_LOTS_FALLBACK;
+    setRows(prev => {
+      let dirty = false;
+      const next = { ...prev };
+      pans.forEach(p => {
+        if (!next[p.id]) {
+          dirty = true;
+          const savedApp = existingApps && existingApps[p.id];
+          next[p.id] = savedApp
+            ? { on: true, category: savedApp.category || 'Retail', lots: savedApp.lots || 1 }
+            : { on: false, category: 'Retail', lots: isSME ? smeMax : 1 };
+        }
+      });
+      return dirty ? next : prev;
+    });
+  }, [pansSig, existingApps, isSME]);
 
   const setRow = (id, patch) => setRows(prev => ({ ...prev, [id]: { ...prev[id], ...patch } }));
   const selected    = pans.filter(p => rows[p.id] && rows[p.id].on);
@@ -1714,6 +1782,11 @@ function MemberApply({ ipo, ipoId, session, appsPromise, gridPromise, onSubmitte
         {pans.length === 0 && (
           <div style={{ padding: '22px 20px', textAlign: 'center', color: 'var(--ink-3)', fontSize: 13 }}>
             No PANs are registered under your name yet. Ask the admin to add them.
+          </div>
+        )}
+        {Object.keys(appliedIds).some(id => !pans.some(p => p.id === id)) && (
+          <div style={{ padding: '10px 20px', background: 'var(--warn-soft)', borderTop: '1px solid var(--border)', fontSize: 12.5, color: 'var(--ink-2)', fontWeight: 600 }}>
+            Another family PAN has applied on this IPO but isn't in this device's saved login yet — tap <strong>Log out</strong> and sign in again if it doesn't appear automatically.
           </div>
         )}
         {/* Closed: only the PANs that actually applied are worth showing —

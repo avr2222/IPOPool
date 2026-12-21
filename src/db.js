@@ -2952,6 +2952,15 @@ window.MemberAPI = {
       throw e;
     }
   },
+  syncPans: async function (auth) {
+    if (!auth || !auth.token) return null;
+    try {
+      return await memberCall(auth, 'member_pans_t', null, {});
+    } catch (e) {
+      if (memberFnMissing(e)) return null;
+      throw e;
+    }
+  },
 };
 window.memberFnMissing = memberFnMissing;
 window.memberSessionDead = memberSessionDead;

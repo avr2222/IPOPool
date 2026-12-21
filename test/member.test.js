@@ -255,6 +255,16 @@ async function run() {
       && env.rpcCalls[0].name === 'member_change_pin_t'
       && env.rpcCalls[1].name === 'member_update_upi_t'
       && env.rpcCalls[2].name === 'member_logout_all_t');
+
+    // syncPans returns null gracefully when migration 034 isn't installed yet, and returns live PANs when present
+    env.setRpcHandler(async () => ({ data: null, error: { code: 'PGRST202', message: 'Could not find the function' } }));
+    const missingSync = await api.syncPans(tokAuth);
+    check('syncPans returns null cleanly on PGRST202 before migration 034', missingSync === null);
+    env.setRpcHandler(async (name) => name === 'member_pans_t'
+      ? { data: { member_id: 'm1', name: 'A', is_head: true, pans: [{ id: 'p1', holder: 'A' }, { id: 'p2', holder: 'Kavya' }] }, error: null }
+      : { data: null, error: null });
+    const okSync = await api.syncPans(tokAuth);
+    check('syncPans invokes member_pans_t and returns fresh PAN list', okSync && okSync.pans && okSync.pans.length === 2);
   }
 
   // ── 2. MemberSummary render states (loading, SWR cache, Open IPOs, payouts, filters)
@@ -279,6 +289,7 @@ async function run() {
 
     // Populate SWR cache -> renders immediately without loading blocker
     env.rt.reset();
+    const isoDay = (offset) => new Date(Date.now() + offset * 86400000).toISOString().slice(0, 10);
     const sampleData = {
       name: 'Rao Family',
       login_holder: 'Venkat',
@@ -296,8 +307,8 @@ async function run() {
       total_members: 8,
       cashflows: [],
       open_ipos: [
-        { id: 'open1', name: 'Acme Tech IPO', short: 'Acme', type: 'Mainboard', status: 'Open', band_low: 100, band_high: 105, close_date: '2026-12-20', can_apply: true, my_applied: 1, total_pans: 2 },
-        { id: 'up1', name: 'Beta Fin Ltd', short: 'Beta', type: 'SME', status: 'Upcoming', band_low: null, band_high: 331, open_date: '2026-12-22', can_apply: false, my_applied: 0, total_pans: 2 },
+        { id: 'open1', name: 'Acme Tech IPO', short: 'Acme', type: 'Mainboard', status: 'Open', band_low: 100, band_high: 105, close_date: isoDay(3), can_apply: true, my_applied: 1, total_pans: 2 },
+        { id: 'up1', name: 'Beta Fin Ltd', short: 'Beta', type: 'SME', status: 'Upcoming', band_low: null, band_high: 331, open_date: isoDay(5), can_apply: false, my_applied: 0, total_pans: 2 },
       ],
       payouts: [
         { id: 's1', ipo_id: 'i1', short: 'Alpha', name: 'Alpha', type: 'Mainboard', category: 'Retail', amount: 4500, bonus: 0, status: 'pending', paid_date: null },
@@ -481,6 +492,50 @@ async function run() {
     const adminBtn = findNodes(loginTree, n => n.tag === 'button' && /Are you the pool admin/.test(collectText(n)))[0];
     if (adminBtn) adminBtn.props.onClick();
     check('MemberLogin admin sign-in link calls onSwitchToAdmin', switched);
+
+    // Background PAN sync on #/apply/:id adds newly created family PANs (like Spouse Kavya) without logging out
+    env.rt.reset();
+    const staleSession = {
+      token: 't'.repeat(40),
+      memberId: 'm1',
+      name: 'Dongari Srikanth',
+      holder: 'Dongari Srikanth',
+      isHead: true,
+      pans: [{ id: 'p1', holder: 'Dongari Srikanth', relation: 'Self', pan_masked: 'EFNxxxxxxP' }],
+    };
+    env.ls.setItem('ipopool_member', JSON.stringify(staleSession));
+    env.setRpcHandler(async (name) => {
+      if (name === 'get_apply_ipo') return { data: { id: 'ipo1', name: 'Carlsberg India', short: 'CARLS', type: 'Mainboard', status: 'Open', band_high: 300, lot_size: 35, open_date: new Date(Date.now() - 86400000).toISOString().slice(0, 10), close_date: new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10) }, error: null };
+      if (name === 'my_ipo_applications_t') return { data: [
+        { pan_id: 'p1', category: 'sHNI', lots: 14, allot_status: 'pending' },
+        { pan_id: 'p2', category: 'sHNI', lots: 14, allot_status: 'pending' },
+      ], error: null };
+      if (name === 'ipo_applicants_t') return { data: [], error: null };
+      if (name === 'member_pans_t') return { data: {
+        member_id: 'm1',
+        name: 'Dongari Srikanth',
+        login_holder: 'Dongari Srikanth',
+        is_head: true,
+        pans: [
+          { id: 'p1', holder: 'Dongari Srikanth', relation: 'Self', pan_masked: 'EFNxxxxxxP' },
+          { id: 'p2', holder: 'Kavya', relation: 'Spouse', pan_masked: 'KRQxxxxxxR' },
+        ],
+      }, error: null };
+      return { data: null, error: null };
+    });
+    renderNode(React.createElement(MemberPortal, { ipoId: 'ipo1', dark: false, onToggleDark: () => {}, onSwitchToAdmin: () => {} }));
+    await env.rt.flushEffects();
+    renderNode(React.createElement(MemberPortal, { ipoId: 'ipo1', dark: false, onToggleDark: () => {}, onSwitchToAdmin: () => {} }));
+    await env.rt.flushEffects();
+    const syncedTree = renderNode(React.createElement(MemberPortal, { ipoId: 'ipo1', dark: false, onToggleDark: () => {}, onSwitchToAdmin: () => {} }));
+    const syncedTxt = collectText(syncedTree);
+    const updatedStored = JSON.parse(env.ls.getItem('ipopool_member') || 'null');
+    check('Opening #/apply link syncs stale session.pans cleanly so newly added family PAN (Kavya) appears and pre-fills (2 PANs selected)',
+      /Dongari Srikanth/.test(syncedTxt)
+      && /Kavya/.test(syncedTxt)
+      && /2\s+PAN\s*s\s+selected/.test(syncedTxt)
+      && updatedStored && Array.isArray(updatedStored.pans) && updatedStored.pans.length === 2,
+      syncedTxt.slice(0, 500));
   }
 
   // ── 4. Admin Dashboard & SVG charts (build/admin.js) ──────────────────────
