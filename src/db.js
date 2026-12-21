@@ -2081,6 +2081,192 @@ function buildDerivedAndSetDB() {
         window.DB.pans = _pans; rebuildIndexes(); saveDBCache();
       },
 
+      // Move a PAN to either a newly created separate profile or another
+      // existing member, updating any group-pooling contributor ownership and
+      // re-splitting finalized settlements so all historical profits, Pending
+      // payouts, and Paid records follow the PAN cleanly.
+      async movePanToMember(panId, opts) {
+        opts = opts || {};
+        var pan = _panById[panId];
+        if (!pan) throw new Error('PAN account not found.');
+        var fromMemberId = pan.member;
+        var createdMember = null;
+        var toMemberId = opts.targetMemberId || null;
+
+        if (opts.newMember) {
+          var nm = opts.newMember;
+          var nmName = String(nm.name || '').trim();
+          if (!nmName) throw new Error('Profile name is required.');
+          createdMember = await window.DB.mutations.addMember({
+            name:      nmName,
+            email:     nm.email ? String(nm.email).trim() : null,
+            phone:     nm.phone ? String(nm.phone).trim() : null,
+            upiId:     nm.upiId ? String(nm.upiId).trim() : null,
+            avatarHue: nm.avatarHue != null ? nm.avatarHue : Math.floor(Math.random() * 360),
+            isAdmin:   false,
+          });
+          toMemberId = createdMember.id;
+        }
+
+        if (!toMemberId) throw new Error('Select a destination profile.');
+        if (toMemberId === fromMemberId) throw new Error('Choose a different profile.');
+        var nextRelation = String(opts.relation || (opts.newMember ? 'Self' : (pan.relation || 'Friend'))).trim() || 'Self';
+
+        try {
+          var panRes = await window.sb.from('pan_accounts')
+            .update({ member_id: toMemberId, relation: nextRelation })
+            .eq('id', panId).select().single();
+          if (panRes.error) throw panRes.error;
+
+          try {
+            var contribRes = await window.sb.from('application_contributors')
+              .update({ member_id: toMemberId })
+              .eq('pan_id', panId);
+            if (contribRes.error && !isMissingColumn(contribRes.error, 'application_contributors') && !isMissingColumn(contribRes.error, 'pan_id')) {
+              throw contribRes.error;
+            }
+          } catch (ce) {
+            if (!isMissingColumn(ce, 'application_contributors') && !isMissingColumn(ce, 'pan_id')) throw ce;
+          }
+
+          var pIdx = _pans.findIndex(function(p){ return p.id === panId; });
+          if (pIdx !== -1) _pans[pIdx] = Object.assign({}, _pans[pIdx], txPans([panRes.data])[0]);
+          Object.keys(_contributorsByApp).forEach(function(appId) {
+            (_contributorsByApp[appId] || []).forEach(function(c) {
+              if (c.pan === panId) c.member = toMemberId;
+            });
+          });
+          rebuildIndexes();
+
+          // Re-split historical finalized settlements for pools touching this
+          // PAN or either member, preserving Paid / Pending status and dates.
+          var touchedPools = _pools.filter(function(pool) {
+            var allots = _allotsByIpo[pool.ipo] || [];
+            var hasPan = allots.some(function(a) {
+              if (a.pan === panId) return true;
+              return (_contributorsByApp[a.appId] || []).some(function(c){ return c.pan === panId; });
+            });
+            var hasSettle = _settlements.some(function(s) {
+              return s.pool === pool.id && (s.member === fromMemberId || s.member === toMemberId);
+            });
+            return hasPan || hasSettle;
+          });
+
+          var poolsUpdated = 0;
+          for (var i = 0; i < touchedPools.length; i++) {
+            var pool = touchedPools[i];
+            var oldByKey = {};
+            _settlements.forEach(function(s) {
+              if (s.pool === pool.id && (s.member === fromMemberId || s.member === toMemberId)) {
+                oldByKey[s.member + '|' + s.category] = s;
+              }
+            });
+            var payload = buildFinalizePayload(pool.ipo);
+            var newByKey = {};
+            payload.rows.forEach(function(r) {
+              if (r.memberId === fromMemberId || r.memberId === toMemberId) {
+                newByKey[r.memberId + '|' + r.category] = r;
+              }
+            });
+
+            var allKeys = {};
+            Object.keys(oldByKey).forEach(function(k){ allKeys[k] = true; });
+            Object.keys(newByKey).forEach(function(k){ allKeys[k] = true; });
+
+            var poolChanged = false;
+            var keyList = Object.keys(allKeys);
+            for (var k = 0; k < keyList.length; k++) {
+              var key = keyList[k];
+              var sep = key.lastIndexOf('|');
+              var mid = key.slice(0, sep);
+              var cat = key.slice(sep + 1);
+              var oldRow = oldByKey[key];
+              var newRow = newByKey[key];
+
+              if (!newRow) {
+                if (oldRow) {
+                  var delRes = await window.sb.from('settlements').delete().eq('id', oldRow.id);
+                  if (delRes.error) throw delRes.error;
+                  _settlements = _settlements.filter(function(s){ return s.id !== oldRow.id; });
+                  poolChanged = true;
+                }
+                continue;
+              }
+
+              var oldFrom = oldByKey[fromMemberId + '|' + cat];
+              var oldTo   = oldByKey[toMemberId + '|' + cat];
+              var status = 'Pending', paidDate = null;
+              if (mid === fromMemberId) {
+                status = (oldFrom && oldFrom.status) || 'Pending';
+                paidDate = status === 'Paid' ? ((oldFrom && oldFrom.date) || null) : null;
+              } else if (oldTo && oldFrom) {
+                status = (oldTo.status === 'Pending' || oldFrom.status === 'Pending') ? 'Pending' : 'Paid';
+                paidDate = status === 'Paid' ? (oldTo.date || oldFrom.date || null) : null;
+              } else if (oldFrom) {
+                status = oldFrom.status || 'Pending';
+                paidDate = status === 'Paid' ? (oldFrom.date || null) : null;
+              } else if (oldTo) {
+                status = oldTo.status || 'Pending';
+                paidDate = status === 'Paid' ? (oldTo.date || null) : null;
+              }
+
+              var writePayload = {
+                pans:         newRow.pans,
+                amount:       newRow.amount,
+                bonus_amount: newRow.bonusAmount || 0,
+                status:       status,
+                paid_date:    paidDate,
+              };
+              var wRes;
+              if (oldRow) {
+                wRes = await window.sb.from('settlements').update(writePayload).eq('id', oldRow.id).select().single();
+              } else {
+                wRes = await window.sb.from('settlements').upsert(Object.assign({
+                  pool_id: pool.id, member_id: mid, category: cat,
+                }, writePayload), { onConflict: 'pool_id,member_id,category' }).select().single();
+              }
+              if (wRes.error && /bonus_amount/i.test(wRes.error.message || '')) {
+                delete writePayload.bonus_amount;
+                wRes = oldRow
+                  ? await window.sb.from('settlements').update(writePayload).eq('id', oldRow.id).select().single()
+                  : await window.sb.from('settlements').upsert(Object.assign({ pool_id: pool.id, member_id: mid, category: cat }, writePayload), { onConflict: 'pool_id,member_id,category' }).select().single();
+              }
+              if (wRes.error) throw wRes.error;
+              if (wRes.data) {
+                var updatedRow = txSettlements([Object.assign({}, wRes.data, { profit_pools: { ipo_id: pool.ipo } })])[0];
+                var sIdx = _settlements.findIndex(function(s){ return s.id === updatedRow.id || (s.pool === pool.id && s.member === mid && s.category === cat); });
+                if (sIdx !== -1) _settlements[sIdx] = updatedRow;
+                else _settlements.unshift(updatedRow);
+              }
+              poolChanged = true;
+            }
+
+            if (poolChanged) {
+              poolsUpdated++;
+              var afterRes = await window.sb.from('settlements').select('status').eq('pool_id', pool.id);
+              if (!afterRes.error && afterRes.data) {
+                var nextPoolStatus = afterRes.data.length > 0 && afterRes.data.every(function(s){ return s.status === 'Paid'; }) ? 'Settled' : 'Distributing';
+                await window.sb.from('profit_pools').update({ status: nextPoolStatus }).eq('id', pool.id);
+                var plIdx = _pools.findIndex(function(pl){ return pl.id === pool.id; });
+                if (plIdx !== -1) _pools[plIdx].status = nextPoolStatus;
+              }
+            }
+          }
+
+          buildDerivedAndSetDB();
+          saveDBCache();
+          if (!opts.skipReload) await loadDB({ uid: _currentUid });
+          return { panId: panId, fromMemberId: fromMemberId, toMemberId: toMemberId, poolsUpdated: poolsUpdated, targetMember: _memberById[toMemberId] || createdMember };
+        } catch (err) {
+          if (createdMember && _pans.every(function(p){ return p.id !== panId || p.member !== createdMember.id; })) {
+            try { await window.sb.from('members').delete().eq('id', createdMember.id); } catch (_) {}
+            _members = _members.filter(function(m){ return m.id !== createdMember.id; });
+            rebuildIndexes(); buildDerivedAndSetDB();
+          }
+          throw err;
+        }
+      },
+
       // ─── IPOs ────────────────────────────────────────────────────────────────
       async addIpo(fields) {
         var base = {

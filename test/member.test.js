@@ -625,7 +625,7 @@ async function run() {
       { id: 'ipo-listed', short: 'LISTED', name: 'Listed Co', type: 'Mainboard', bandHigh: 100, lotSize: 15, retailLots: 1, shniLots: 14, status: 'Listed', listDate: '2026-12-01' },
       { id: 'ipo-closed', short: 'CLOSED', name: 'Closed Co', type: 'SME', bandHigh: 200, lotSize: 600, retailLots: 1, shniLots: 3, status: 'Closed', close: '2026-12-10' },
     ];
-    const members = [
+    let members = [
       { id: 'm1', name: 'Asha', email: 'asha@test.in', phone: '', upiId: 'asha@okaxis', role: 'Member', avatarHue: 100, you: false },
       { id: 'm2', name: 'Venkat', email: 'venkat@test.in', phone: '9876543210', upiId: 'venkat@okicici', role: 'Admin', avatarHue: 200, you: true },
       { id: 'm3', name: 'Rao', email: 'rao@test.in', phone: '', upiId: '', role: 'Member', avatarHue: 260, you: false },
@@ -683,6 +683,17 @@ async function run() {
         markSettlementPaid: async () => {},
         markPoolSettled: async () => {},
         removeApplicant: async (allotId) => { allotments = allotments.filter(a => a.id !== allotId); },
+        movePanToMember: async (panId, opts) => {
+          const destId = opts && opts.newMember ? 'm-new' : (opts && opts.targetMemberId);
+          const p = pans.find(x => x.id === panId);
+          if (opts && opts.newMember) {
+            const nm = { id: destId, name: opts.newMember.name, upiId: opts.newMember.upiId || null, pans: 1 };
+            members = [...members, nm];
+            env.win.DB.members = members;
+          }
+          if (p) { p.member = destId; p.relation = (opts && opts.relation) || 'Self'; }
+          return { panId, toMemberId: destId, poolsUpdated: 2, targetMember: members.find(x => x.id === destId) };
+        },
       },
     };
 
@@ -924,6 +935,181 @@ async function run() {
     check('FundingGroupModal search filters available funding PANs cleanly',
       /\+\s+Venkat Self/.test(fundFilteredTxt),
       fundFilteredTxt.slice(-250));
+
+    // AdminPanel -> Members: Move PAN to separate profile modal & flow
+    env.rt.reset();
+    const moveAdminTree = renderNode(React.createElement(AdminPanel, {}));
+    findNodes(moveAdminTree, n => n.tag === 'button' && /Members \(/.test(collectText(n)))[0].props.onClick();
+    const moveMembersTree = renderNode(React.createElement(AdminPanel, {}));
+    const movePanBtns = findNodes(moveMembersTree, n => n.tag === 'button' && n.props.title === 'Move to separate profile');
+    check('AdminPanel Members PAN rows expose Move to separate profile button', movePanBtns.length === pans.length);
+    movePanBtns[0].props.onClick();
+    const moveModalTree = renderNode(React.createElement(AdminPanel, {}));
+    const moveModalTxt = collectText(moveModalTree);
+    const profileNameInput = findNodes(moveModalTree, n => n.tag === 'input' && n.props.placeholder === 'e.g. Ajay-Friend')[0];
+    check('Move PAN to profile modal opens with New separate profile selected and holder name pre-filled',
+      /Move PAN to profile/.test(moveModalTxt)
+      && /New separate profile/.test(moveModalTxt)
+      && profileNameInput && profileNameInput.props.value === pans[0].holder,
+      moveModalTxt.slice(-300));
+    const createMoveBtn = findNodes(moveModalTree, n => n.tag === 'button' && /Create profile & move/.test(collectText(n)))[0];
+    await createMoveBtn.props.onClick();
+    await env.rt.flushEffects();
+    const afterMoveTxt = collectText(renderNode(React.createElement(AdminPanel, {})));
+    check('Submitting Move PAN creates profile, splits 2 settled IPOs, and shows notice banner',
+      /Moved .* updated 2 settled IPOs\./.test(afterMoveTxt),
+      afterMoveTxt.slice(0, 400));
+  }
+
+  // ── 6. DB.mutations.movePanToMember end-to-end profit & settlement split ──
+  section('DB.mutations.movePanToMember end-to-end split');
+  {
+    const env = makeEnv('#/');
+    const tables = {
+      pool_settings: [{ id: 1, stcg_rate: 20, brokerage: 0, bonus_rate: 0, idle_rate: 2.5 }],
+      members: [
+        { id: 'm-ajay', name: 'Ajay Boyapati', email: null, phone: '9663141139', upi_id: 'ajay@upi', avatar_hue: 280, is_admin: false },
+      ],
+      pan_accounts: [
+        { id: 'p-ajay',   member_id: 'm-ajay', pan: 'BBIPB4577K', holder_name: 'Ajay Kumar',  relation: 'Self',   bank: 'HDFC', status: 'Active' },
+        { id: 'p-friend', member_id: 'm-ajay', pan: 'AYKPY1574F', holder_name: 'Ajay-Friend', relation: 'Friend', bank: 'SBI',  status: 'Active' },
+        { id: 'p-haritha',member_id: 'm-ajay', pan: 'BHTPG6500Q', holder_name: 'Haritha',     relation: 'Spouse', bank: 'ICICI',status: 'Active' },
+      ],
+      ipos: [
+        { id: 'ipo-paid', name: 'KRN Heat', short_name: 'KRN', type: 'Mainboard', status: 'Listed', band_low: 100, band_high: 100, lot_size: 10, lot_value: 1000, open_date: '2026-09-25', close_date: '2026-09-27', allot_date: '2026-09-28', list_date: '2026-10-01', list_price: 200 },
+        { id: 'ipo-pend', name: 'Carlsberg', short_name: 'CARLS', type: 'Mainboard', status: 'Listed', band_low: 100, band_high: 100, lot_size: 10, lot_value: 1000, open_date: '2026-11-25', close_date: '2026-11-27', allot_date: '2026-11-28', list_date: '2026-12-01', list_price: 150 },
+      ],
+      applications: [
+        { id: 'ap1', ipo_id: 'ipo-paid', pan_id: 'p-ajay',    category: 'Retail', lots: 1, funding_mode: null },
+        { id: 'ap2', ipo_id: 'ipo-paid', pan_id: 'p-friend',  category: 'Retail', lots: 1, funding_mode: null },
+        { id: 'ap3', ipo_id: 'ipo-paid', pan_id: 'p-haritha', category: 'Retail', lots: 1, funding_mode: null },
+        { id: 'ap4', ipo_id: 'ipo-pend', pan_id: 'p-ajay',    category: 'Retail', lots: 1, funding_mode: 'equal' },
+        { id: 'ap5', ipo_id: 'ipo-pend', pan_id: 'p-friend',  category: 'Retail', lots: 1, funding_mode: null },
+        { id: 'ap6', ipo_id: 'ipo-pend', pan_id: 'p-haritha', category: 'Retail', lots: 1, funding_mode: null },
+      ],
+      allotments: [
+        { id: 'al1', application_id: 'ap1', status: 'allotted',     shares: 10, gain: 6000, sell_price: 700 },
+        { id: 'al2', application_id: 'ap2', status: 'not_allotted', shares: 0,  gain: 0,    sell_price: null },
+        { id: 'al3', application_id: 'ap3', status: 'not_allotted', shares: 0,  gain: 0,    sell_price: null },
+        { id: 'al4', application_id: 'ap4', status: 'allotted',     shares: 10, gain: 3000, sell_price: 400 },
+        { id: 'al5', application_id: 'ap5', status: 'not_allotted', shares: 0,  gain: 0,    sell_price: null },
+        { id: 'al6', application_id: 'ap6', status: 'not_allotted', shares: 0,  gain: 0,    sell_price: null },
+      ],
+      application_contributors: [
+        { id: 'ac1', application_id: 'ap4', pan_id: 'p-ajay',   member_id: 'm-ajay', amount: null },
+        { id: 'ac2', application_id: 'ap4', pan_id: 'p-friend', member_id: 'm-ajay', amount: null },
+      ],
+      profit_pools: [
+        { id: 'pool-paid', ipo_id: 'ipo-paid', status: 'Settled',      stcg_rate: 20, brokerage: 0, bonus_rate: 0 },
+        { id: 'pool-pend', ipo_id: 'ipo-pend', status: 'Distributing', stcg_rate: 20, brokerage: 0, bonus_rate: 0 },
+      ],
+      settlements: [
+        { id: 's1', pool_id: 'pool-paid', member_id: 'm-ajay', category: 'Retail', pans: 3, amount: 4800, bonus_amount: 0, status: 'Paid',    paid_date: '2026-10-05', created_at: '2026-10-05T10:00:00Z' },
+        { id: 's2', pool_id: 'pool-pend', member_id: 'm-ajay', category: 'Retail', pans: 3, amount: 2400, bonus_amount: 0, status: 'Pending', paid_date: null,         created_at: '2026-12-05T10:00:00Z' },
+      ],
+    };
+
+    let nextId = 100;
+    const clone = (o) => JSON.parse(JSON.stringify(o));
+    const enrich = (tbl, row) => {
+      const r = clone(row);
+      if (tbl === 'allotments') {
+        r.applications = clone(tables.applications.find(a => a.id === r.application_id) || null);
+      }
+      if (tbl === 'settlements') {
+        const pl = tables.profit_pools.find(p => p.id === r.pool_id);
+        r.profit_pools = pl ? { ipo_id: pl.ipo_id } : null;
+      }
+      return r;
+    };
+    const makeQuery = (tbl) => {
+      let mode = 'select', payload = null;
+      const filters = [];
+      let singleMode = false;
+      const applyFilters = (rows) => rows.filter(r => filters.every(([op, k, v]) => op === 'eq' ? r[k] === v : (op === 'in' ? v.includes(r[k]) : true)));
+      const exec = async () => {
+        const list = tables[tbl] || [];
+        if (mode === 'select') {
+          const out = applyFilters(list).map(r => enrich(tbl, r));
+          return { data: singleMode ? (out[0] || null) : out, error: null };
+        }
+        if (mode === 'insert') {
+          const items = Array.isArray(payload) ? payload : [payload];
+          const inserted = items.map(it => { const row = Object.assign({ id: 'gen-' + (++nextId), created_at: new Date().toISOString() }, clone(it)); list.push(row); return enrich(tbl, row); });
+          return { data: singleMode ? inserted[0] : inserted, error: null };
+        }
+        if (mode === 'upsert') {
+          const it = clone(payload);
+          let existing = list.find(r => r.pool_id === it.pool_id && r.member_id === it.member_id && r.category === it.category);
+          if (existing) Object.assign(existing, it);
+          else { existing = Object.assign({ id: 'gen-' + (++nextId), created_at: new Date().toISOString() }, it); list.push(existing); }
+          return { data: singleMode ? enrich(tbl, existing) : [enrich(tbl, existing)], error: null };
+        }
+        if (mode === 'update') {
+          const matched = applyFilters(list);
+          matched.forEach(r => Object.assign(r, clone(payload)));
+          const out = matched.map(r => enrich(tbl, r));
+          return { data: singleMode ? (out[0] || null) : out, error: null };
+        }
+        if (mode === 'delete') {
+          const matched = applyFilters(list);
+          tables[tbl] = list.filter(r => !matched.includes(r));
+          return { data: matched.map(r => enrich(tbl, r)), error: null };
+        }
+        return { data: null, error: null };
+      };
+      const q = {
+        select() { return q; },
+        insert(p) { mode = 'insert'; payload = p; return q; },
+        upsert(p) { mode = 'upsert'; payload = p; return q; },
+        update(p) { mode = 'update'; payload = p; return q; },
+        delete() { mode = 'delete'; return q; },
+        eq(k, v) { filters.push(['eq', k, v]); return q; },
+        in(k, v) { filters.push(['in', k, v]); return q; },
+        range() { return q; },
+        order() { return q; },
+        single() { singleMode = true; return exec(); },
+        then(res, rej) { return exec().then(res, rej); },
+      };
+      return q;
+    };
+    env.win.sb.from = (tbl) => makeQuery(tbl);
+    env.win.sb.auth.getUser = async () => ({ data: { user: { id: 'admin-uid' } } });
+
+    await env.win.loadDB({ uid: 'admin-uid' });
+    const res = await env.win.DB.mutations.movePanToMember('p-friend', {
+      newMember: { name: 'Ajay-Friend', phone: '9000011111', upiId: 'ajayfriend@okaxis' },
+      relation: 'Self',
+    });
+    const newId = res.toMemberId;
+    const movedPan = env.win.DB.pans.find(p => p.id === 'p-friend');
+    const paidSettles = tables.settlements.filter(s => s.pool_id === 'pool-paid');
+    const pendSettles = tables.settlements.filter(s => s.pool_id === 'pool-pend');
+    const ajayPaid = paidSettles.find(s => s.member_id === 'm-ajay');
+    const friendPaid = paidSettles.find(s => s.member_id === newId);
+    const ajayPend = pendSettles.find(s => s.member_id === 'm-ajay');
+    const friendPend = pendSettles.find(s => s.member_id === newId);
+    const mpAjay = env.win.DB.memberProfits.find(mp => mp.id === 'm-ajay');
+    const mpFriend = env.win.DB.memberProfits.find(mp => mp.id === newId);
+
+    check('movePanToMember moves pan_accounts ownership, sets Self, creates profile with UPI, and updates contributor member_id',
+      movedPan && movedPan.member === newId && movedPan.relation === 'Self'
+      && res.targetMember && res.targetMember.upiId === 'ajayfriend@okaxis'
+      && tables.application_contributors.find(c => c.pan_id === 'p-friend').member_id === newId,
+      JSON.stringify({ movedPan, contrib: tables.application_contributors }));
+
+    check('movePanToMember splits historical Paid settlement (4800 -> 3200 + 1600) while preserving Paid status & date',
+      ajayPaid && ajayPaid.amount === 3200 && ajayPaid.pans === 2 && ajayPaid.status === 'Paid' && ajayPaid.paid_date === '2026-10-05'
+      && friendPaid && friendPaid.amount === 1600 && friendPaid.pans === 1 && friendPaid.status === 'Paid' && friendPaid.paid_date === '2026-10-05'
+      && tables.profit_pools.find(p => p.id === 'pool-paid').status === 'Settled',
+      JSON.stringify(paidSettles));
+
+    check('movePanToMember splits Pending & group-funded settlements (2400 -> 1200 + 1200) and recomputes DB.memberProfits',
+      ajayPend && ajayPend.amount === 1200 && ajayPend.status === 'Pending'
+      && friendPend && friendPend.amount === 1200 && friendPend.status === 'Pending'
+      && mpAjay && mpAjay.profit === 4400
+      && mpFriend && mpFriend.profit === 2800,
+      JSON.stringify({ pendSettles, mpAjay, mpFriend }));
   }
 
   console.log('\n' + (failures ? failures + ' FAILURE(S)' : 'all member portal checks hold'));

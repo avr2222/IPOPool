@@ -1108,6 +1108,68 @@ function AdminPanel() {
     setEditPanSaving(false);
   };
 
+  // ── Move PAN to separate or existing profile ──
+  const [movePan, setMovePan]             = useState(null);
+  const [movePanMode, setMovePanMode]     = useState('new');   // 'new' | 'existing'
+  const [movePanForm, setMovePanForm]     = useState({ name: '', phone: '', email: '', upiId: '', targetMemberId: '', relation: 'Friend' });
+  const [movePanSaving, setMovePanSaving] = useState(false);
+  const [movePanErr, setMovePanErr]       = useState('');
+  const [moveNotice, setMoveNotice]       = useState('');
+
+  const openMovePan = (p) => {
+    const others = (window.DB.members || members).filter(x => x.id !== p.member);
+    setMovePan(p);
+    setMovePanMode('new');
+    setMovePanForm({
+      name: p.holder || '',
+      phone: '',
+      email: '',
+      upiId: '',
+      targetMemberId: others[0] ? others[0].id : '',
+      relation: p.relation && p.relation !== 'Self' ? p.relation : 'Friend',
+    });
+    setMovePanErr('');
+  };
+
+  const submitMovePan = async () => {
+    if (!movePan) return;
+    setMovePanErr('');
+    if (movePanMode === 'new' && !String(movePanForm.name || '').trim()) {
+      setMovePanErr('Profile name is required.');
+      return;
+    }
+    if (movePanMode === 'existing' && !movePanForm.targetMemberId) {
+      setMovePanErr('Select a destination member profile.');
+      return;
+    }
+    setMovePanSaving(true);
+    try {
+      const payload = movePanMode === 'new'
+        ? {
+            newMember: {
+              name: movePanForm.name.trim(),
+              phone: movePanForm.phone.trim(),
+              email: movePanForm.email.trim(),
+              upiId: movePanForm.upiId.trim(),
+            },
+            relation: 'Self',
+          }
+        : {
+            targetMemberId: movePanForm.targetMemberId,
+            relation: String(movePanForm.relation || 'Friend').trim() || 'Friend',
+          };
+      const res = await D.mutations.movePanToMember(movePan.id, payload);
+      setMembers([...window.DB.members]);
+      const destName = (res && res.targetMember && res.targetMember.name) || (movePanMode === 'new' ? movePanForm.name.trim() : 'member');
+      const poolNote = res && res.poolsUpdated ? ` and updated ${res.poolsUpdated} settled IPO${res.poolsUpdated === 1 ? '' : 's'}` : '';
+      setMoveNotice(`Moved ${movePan.holder} (${movePan.pan}) to ${destName}${poolNote}.`);
+      setMovePan(null);
+    } catch (e) {
+      setMovePanErr(friendlyDbError(e));
+    }
+    setMovePanSaving(false);
+  };
+
   // Rows carry their applied/allotted counts so those columns are sortable too.
   const ipoRows = ipos.map(ip => {
     const rows = D.allotsOfIpo(ip.id);
@@ -1439,6 +1501,12 @@ function AdminPanel() {
               </div>
               <Button variant="primary" size="sm" icon="plus" onClick={() => setShowAddMember(true)}>Add member</Button>
             </div>
+            {moveNotice && (
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '10px 14px', borderRadius: 'var(--r-md)', background: 'var(--profit-soft)', border: '1px solid var(--profit)', color: 'var(--profit)', fontSize: 12.5, fontWeight: 700, marginBottom: 12 }}>
+                <span>{moveNotice}</span>
+                <button type="button" aria-label="Dismiss notice" onClick={() => setMoveNotice('')} style={{ border: 'none', background: 'none', color: 'inherit', cursor: 'pointer', fontSize: 15, lineHeight: 1, padding: '0 4px' }}>×</button>
+              </div>
+            )}
             {members.length === 0 ? (
               <div style={{ textAlign: 'center', padding: '28px 0', color: 'var(--ink-3)', fontSize: 13 }}>No members yet.</div>
             ) : filteredMembers.length === 0 ? (
@@ -1513,6 +1581,7 @@ function AdminPanel() {
                                 {copiedPanId === p.id ? '✓ Copied' : p.pan}
                               </button>
                               <StatusDot tone={p.status === 'Active' ? 'profit' : 'warn'} />
+                              <IconButton name="external" size={26} tip="Move to separate profile" onClick={() => openMovePan(p)} />
                               <IconButton name="edit" size={26} tip="Edit PAN" onClick={() => openEditPan(p)} />
                             </div>
                           ))}
@@ -2038,6 +2107,17 @@ function AdminPanel() {
               {pinReset === 'working' ? 'Resetting…' : 'Reset PIN'}
             </Button>
           </div>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, border: '1px solid var(--border)', borderRadius: 'var(--r-md)', padding: '10px 12px' }}>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--ink-2)' }}>Profile ownership</div>
+              <div style={{ fontSize: 11.5, color: 'var(--ink-3)', lineHeight: 1.45 }}>
+                Under <strong>{(members.find(x => x.id === editPan.member) || {}).name || 'member'}</strong>. Move to its own separate profile so profits &amp; transfers go directly to them.
+              </div>
+            </div>
+            <Button variant="ghost" size="sm" icon="external" onClick={() => { const p = editPan; setEditPan(null); openMovePan(p); }}>
+              Move profile
+            </Button>
+          </div>
           {editPanErr && <div style={{ color: 'var(--loss)', fontSize: 13, fontWeight: 600 }}>{editPanErr}</div>}
           <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
             <Button variant="ghost" onClick={() => { setEditPan(null); setEditPanErr(''); }}>Cancel</Button>
@@ -2047,6 +2127,112 @@ function AdminPanel() {
           </div>
         </Modal>
       )}
+
+      {/* ── Move PAN to separate or existing profile modal ── */}
+      {movePan && (() => {
+        const fromMember = D.members.find(x => x.id === movePan.member);
+        const fromPans = D.pans.filter(p => p.member === movePan.member);
+        const remainingPans = fromPans.filter(p => p.id !== movePan.id);
+        const otherMembers = D.members.filter(m => m.id !== movePan.member);
+        const panStat = (D.panProfits || []).find(pp => pp.id === movePan.id);
+        const leavesWithoutHead = movePan.relation === 'Self' && remainingPans.length > 0 && !remainingPans.some(p => (p.relation || '').toLowerCase() === 'self');
+        return (
+          <Modal title="Move PAN to profile" onClose={() => { if (!movePanSaving) { setMovePan(null); setMovePanErr(''); } }}>
+            <div style={{ padding: '10px 14px', background: 'var(--surface-2)', borderRadius: 'var(--r-md)', display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                <div style={{ fontSize: 13.5, fontWeight: 800 }}>
+                  {movePan.holder} <span className="num" style={{ fontSize: 12, color: 'var(--ink-3)', fontWeight: 700, marginLeft: 4 }}>{movePan.pan}</span>
+                </div>
+                {panStat && (
+                  <span className="num" style={{ fontSize: 12, fontWeight: 800, color: panStat.profit >= 0 ? 'var(--profit)' : 'var(--loss)' }}>
+                    {f(panStat.profit)} · {panStat.apps} app{panStat.apps === 1 ? '' : 's'}
+                  </span>
+                )}
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--ink-3)', lineHeight: 1.45 }}>
+                Currently under <strong>{fromMember ? fromMember.name : 'Unknown'}</strong>. Moving keeps all existing applications, allotments, funding shares, and Paid/Pending profits with this PAN.
+              </div>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+              {[
+                ['new', 'New separate profile'],
+                ['existing', 'Existing member'],
+              ].map(([key, label]) => {
+                const active = movePanMode === key;
+                const disabled = key === 'existing' && otherMembers.length === 0;
+                return (
+                  <button key={key} type="button" disabled={disabled} onClick={() => setMovePanMode(key)}
+                    style={{
+                      padding: '9px 12px', borderRadius: 'var(--r-sm)', fontSize: 12.5, fontWeight: 700, cursor: disabled ? 'not-allowed' : 'pointer',
+                      border: '1px solid', borderColor: active ? 'var(--brand)' : 'var(--border)',
+                      background: active ? 'var(--brand-tint)' : 'var(--surface)',
+                      color: active ? 'var(--brand)' : (disabled ? 'var(--ink-3)' : 'var(--ink-2)'),
+                      opacity: disabled ? .5 : 1,
+                    }}>
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {movePanMode === 'new' ? (
+              <>
+                <Field label="Profile name *">
+                  <input style={inputSt} value={movePanForm.name} onChange={e => setMovePanForm(p => ({ ...p, name: e.target.value }))} placeholder="e.g. Ajay-Friend" />
+                </Field>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                  <Field label="Phone">
+                    <input style={inputSt} value={movePanForm.phone} onChange={e => setMovePanForm(p => ({ ...p, phone: e.target.value }))} placeholder="9876543210" />
+                  </Field>
+                  <Field label="UPI ID (for transfers)">
+                    <input style={inputSt} value={movePanForm.upiId} onChange={e => setMovePanForm(p => ({ ...p, upiId: e.target.value.trim() }))} placeholder="name@okhdfcbank" autoCapitalize="none" spellCheck={false} />
+                  </Field>
+                </div>
+                <Field label="Email (optional)">
+                  <input style={inputSt} type="email" value={movePanForm.email} onChange={e => setMovePanForm(p => ({ ...p, email: e.target.value }))} placeholder="friend@example.com" />
+                </Field>
+                <div style={{ fontSize: 11.5, color: 'var(--ink-3)', lineHeight: 1.45 }}>
+                  Relation becomes <strong>Self</strong> so they lead their own profile and can view profits &amp; set their UPI ID in <span className="num">#/me</span>.
+                </div>
+              </>
+            ) : (
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                <Field label="Destination member *">
+                  <select style={inputSt} value={movePanForm.targetMemberId} onChange={e => setMovePanForm(p => ({ ...p, targetMemberId: e.target.value }))}>
+                    {otherMembers.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
+                  </select>
+                </Field>
+                <Field label="Relation to member">
+                  <input style={inputSt} list="move-rel-opts" value={movePanForm.relation} onChange={e => setMovePanForm(p => ({ ...p, relation: e.target.value }))} />
+                  <datalist id="move-rel-opts">
+                    {['Self','Spouse','Father','Mother','Son','Daughter','Brother','Sister','Friend','Other'].map(r => <option key={r} value={r} />)}
+                  </datalist>
+                </Field>
+              </div>
+            )}
+
+            {leavesWithoutHead && (
+              <div style={{ padding: '8px 12px', borderRadius: 'var(--r-sm)', background: 'var(--warn-soft)', color: 'var(--warn)', fontSize: 12, fontWeight: 600, lineHeight: 1.45 }}>
+                <strong>{fromMember?.name}</strong> has {remainingPans.length} remaining PAN{remainingPans.length === 1 ? '' : 's'} with none marked <strong>Self</strong>. Set one to Self afterwards if someone still manages that family.
+              </div>
+            )}
+            {remainingPans.length === 0 && (
+              <div style={{ padding: '8px 12px', borderRadius: 'var(--r-sm)', background: 'var(--surface-2)', color: 'var(--ink-3)', fontSize: 12, fontWeight: 600, lineHeight: 1.45 }}>
+                This is the only PAN under <strong>{fromMember?.name}</strong>; moving it leaves them with 0 PANs.
+              </div>
+            )}
+
+            {movePanErr && <div style={{ color: 'var(--loss)', fontSize: 13, fontWeight: 600 }}>{movePanErr}</div>}
+            <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
+              <Button variant="ghost" disabled={movePanSaving} onClick={() => { setMovePan(null); setMovePanErr(''); }}>Cancel</Button>
+              <Button variant="primary" disabled={movePanSaving} onClick={submitMovePan} style={{ opacity: movePanSaving ? .7 : 1 }}>
+                {movePanSaving ? 'Moving & splitting profits…' : (movePanMode === 'new' ? 'Create profile & move' : 'Move PAN')}
+              </Button>
+            </div>
+          </Modal>
+        );
+      })()}
 
       {/* ── IPO applicants modal (view + mark allotments) ── */}
       {viewIpoId && (() => {
