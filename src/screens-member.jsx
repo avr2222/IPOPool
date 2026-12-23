@@ -374,6 +374,60 @@ function fmtUpdatedAgo(ts) {
   return `Updated ${fmtShortDate(ts)}`;
 }
 
+function fyOfDate(d) {
+  if (!d) return null;
+  const s = String(d).slice(0, 10);
+  const y = parseInt(s.slice(0, 4), 10);
+  const m = parseInt(s.slice(5, 7), 10);
+  if (!y || !m) return null;
+  const start = m >= 4 ? y : y - 1;
+  return `FY ${String(start).slice(-2)}-${String(start + 1).slice(-2)}`;
+}
+
+function MemberMonthlyChart({ months, f }) {
+  if (!months || !months.length || months.every(x => x.v === 0)) return null;
+  const maxAbs = Math.max(1, ...months.map(x => Math.abs(x.v)));
+  const hasNeg = months.some(x => x.v < 0);
+  const W = 320, H = 92;
+  const padT = 18, padB = 20, usableH = H - padT - padB;
+  const zeroY = hasNeg ? padT + Math.round(usableH * (Math.max(0, ...months.map(x => x.v)) / (Math.max(1, Math.max(0, ...months.map(x => x.v)) + Math.max(0, ...months.map(x => -x.v)))))) : (H - padB);
+  const slotW = W / months.length;
+  const barW = Math.min(28, slotW * 0.56);
+  return (
+    <Card pad={16}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 8 }}>
+        <div style={{ fontSize: 13.5, fontWeight: 800 }}>Monthly profit trend</div>
+        <div style={{ fontSize: 11, color: 'var(--ink-3)', fontWeight: 600 }}>Last {months.length} months</div>
+      </div>
+      <svg viewBox={`0 0 ${W} ${H}`} width="100%" height="96" role="img" aria-label="Monthly profit trend chart" style={{ display: 'block', overflow: 'visible' }}>
+        <line x1={4} y1={zeroY} x2={W - 4} y2={zeroY} stroke="var(--border-strong)" strokeWidth="1" />
+        {months.map((pt, idx) => {
+          const cx = slotW * idx + slotW / 2;
+          const upH = hasNeg
+            ? (pt.v >= 0 ? Math.round((pt.v / maxAbs) * Math.max(8, zeroY - padT)) : 0)
+            : Math.round((Math.max(0, pt.v) / maxAbs) * usableH);
+          const dnH = hasNeg && pt.v < 0 ? Math.round((Math.abs(pt.v) / maxAbs) * Math.max(8, (H - padB) - zeroY)) : 0;
+          const h = Math.max(pt.v !== 0 ? 3 : 0, pt.v >= 0 ? upH : dnH);
+          const y = pt.v >= 0 ? zeroY - h : zeroY;
+          const col = pt.v > 0 ? 'var(--profit)' : pt.v < 0 ? 'var(--loss)' : 'var(--border)';
+          return (
+            <g key={pt.key}>
+              <rect x={cx - barW / 2} y={y} width={barW} height={h} rx="4" fill={col} opacity={pt.v === 0 ? 0.35 : 0.9} />
+              {pt.v !== 0 && (
+                <text x={cx} y={pt.v >= 0 ? Math.max(10, y - 4) : Math.min(H - padB + 1, y + h + 10)}
+                  textAnchor="middle" fontSize="9.5" fontWeight="700" fill={pt.v > 0 ? 'var(--profit)' : 'var(--loss)'}>
+                  {f(pt.v, { compact: true })}
+                </text>
+              )}
+              <text x={cx} y={H - 4} textAnchor="middle" fontSize="10" fontWeight="600" fill="var(--ink-3)">{pt.m}</text>
+            </g>
+          );
+        })}
+      </svg>
+    </Card>
+  );
+}
+
 function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange, onOpenApply, onOpenAccount, onRefresh }) {
   const cacheKey = useMemo(() => memberSummaryCacheKey(session), [session && session.key]);
   const [data, setData] = useState(() => {
@@ -387,6 +441,7 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
   const [loading,    setLoading]    = useState(!data);
   const [refreshing, setRefreshing] = useState(false);
   const [err,        setErr]        = useState('');
+  const [fyFilter,   setFyFilter]   = useState('all'); // 'all' | 'FY 26-27' | ...
   const [ipoQuery,   setIpoQuery]   = useState('');
   const [ipoFilter,  setIpoFilter]  = useState('impact'); // 'impact' | 'none' | 'all' | 'pending' | 'paid'
   const [showAllIpos,    setShowAllIpos]    = useState(false);
@@ -457,14 +512,77 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
   }
 
   const d        = data || {};
-  const ipos     = d.ipos || [];
+  const allIpos  = d.ipos || [];
   const openIpos = d.open_ipos || [];
-  const payouts  = d.payouts || [];
-  const applied  = d.pans_applied || 0;
-  const allot    = d.allotments || 0;
-  const rate     = applied > 0 ? Math.round(allot / applied * 100) : 0;
-  const isFamily = d.scope ? d.scope === 'family' : !!session.isHead;
-  const xirrLabel = xirr == null ? '—' : (xirr >= 0 ? '+' : '') + (Math.abs(xirr * 100) >= 1000 ? Math.round(xirr * 100) : +(xirr * 100).toFixed(1)) + '%';
+  const allPayouts = d.payouts || [];
+
+  // Financial Years available in the member's IPO history (newest FY first)
+  const fyList = Array.from(new Set(allIpos.map(p => fyOfDate(p.date || p.list_date || p.allot_date || p.close_date)).filter(Boolean)))
+    .sort((a, b) => b.localeCompare(a));
+  const activeFy = fyFilter !== 'all' && fyList.includes(fyFilter) ? fyFilter : 'all';
+  const ipos = activeFy === 'all'
+    ? allIpos
+    : allIpos.filter(p => fyOfDate(p.date || p.list_date || p.allot_date || p.close_date) === activeFy);
+  const scopedIpoIds = new Set(ipos.map(p => p.ipo_id));
+  const payouts = activeFy === 'all'
+    ? allPayouts
+    : allPayouts.filter(po => scopedIpoIds.has(po.ipo_id) || fyOfDate(po.paid_date) === activeFy);
+
+  // Scoped metrics (exact server totals when 'all'; computed cleanly from scoped IPOs when FY filtered)
+  const isFyScoped     = activeFy !== 'all';
+  const scopedProfit   = isFyScoped ? ipos.reduce((s, p) => s + (p.profit || 0), 0) : (d.total_profit || 0);
+  const totalBonus     = isFyScoped ? ipos.reduce((s, p) => s + (p.bonus || 0), 0) : (d.total_bonus || 0);
+  const totalPoolShare = scopedProfit - totalBonus;
+  const paidProfit     = isFyScoped ? ipos.reduce((s, p) => s + (p.paid != null ? p.paid : (p.settle_status === 'paid' ? (p.profit || 0) : 0)), 0) : (d.paid_profit || 0);
+  const pendingProfit  = isFyScoped ? (scopedProfit - paidProfit) : (d.pending_profit || 0);
+  const applied        = isFyScoped ? ipos.reduce((s, p) => s + (p.applied || 0), 0) : (d.pans_applied || 0);
+  const allot          = isFyScoped ? ipos.reduce((s, p) => s + (p.allotted || 0), 0) : (d.allotments || 0);
+  const iposAppliedCnt = isFyScoped ? ipos.length : (d.ipos_applied || 0);
+  const rate           = applied > 0 ? Math.round(allot / applied * 100) : 0;
+  const isFamily       = d.scope ? d.scope === 'family' : !!session.isHead;
+  const xirrLabel      = xirr == null ? '—' : (xirr >= 0 ? '+' : '') + (Math.abs(xirr * 100) >= 1000 ? Math.round(xirr * 100) : +(xirr * 100).toFixed(1)) + '%';
+
+  // Pending allotment / listing IPOs (closed & waiting for registrar / admin update)
+  const awaitingIpos = allIpos.filter(p =>
+    p.allot_state === 'pending'
+    && (p.profit || 0) === 0
+    && (p.live_status === 'Closed' || (!p.live_status && p.status === 'Closed'))
+  );
+
+  // Best win & Mainboard/SME breakdown across scoped IPOs
+  const bestIpo = ipos.reduce((best, p) => (!best || (p.profit || 0) > (best.profit || 0) ? p : best), null);
+  const boardStats = ['Mainboard', 'SME'].map(t => {
+    const rows = ipos.filter(p => p.type === t);
+    return {
+      type: t,
+      count: rows.length,
+      profit: rows.reduce((s, p) => s + (p.profit || 0), 0),
+    };
+  }).filter(x => x.count > 0 && x.profit !== 0);
+
+  // Last 6 months profit chart (anchored to most recent month with profit/date)
+  const monthlyData = (() => {
+    const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+    const byMonth = {};
+    ipos.forEach(p => {
+      const ds = p.date || p.list_date || p.allot_date || p.close_date;
+      if (!ds || !p.profit) return;
+      const ym = String(ds).slice(0, 7);
+      byMonth[ym] = (byMonth[ym] || 0) + (p.profit || 0);
+    });
+    const keys = Object.keys(byMonth).sort();
+    if (!keys.length) return [];
+    const anchor = keys[keys.length - 1];
+    const ay = parseInt(anchor.slice(0, 4), 10);
+    const am = parseInt(anchor.slice(5, 7), 10) - 1;
+    const pts = [];
+    for (let b = 5; b >= 0; b--) {
+      const dt = new Date(ay, am - b, 1);
+      const ym = dt.getFullYear() + '-' + String(dt.getMonth() + 1).padStart(2, '0');
+      pts.push({ key: ym, m: MONTHS[dt.getMonth()], v: byMonth[ym] || 0 });
+    }
+    return pts;
+  })();
 
   const SETTLE = {
     paid:     { label: 'Paid',      tone: 'profit' },
@@ -491,6 +609,7 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
   ];
   const hasImpact = p => (p.allotted > 0) || (p.profit !== 0) || (p.settle_status && p.settle_status !== '-');
   const activeCount   = ipos.filter(hasImpact).length;
+  const pendingResCount = ipos.filter(p => !hasImpact(p) && p.allot_state === 'pending').length;
   const inactiveCount = ipos.length - activeCount;
 
   const qNorm = ipoQuery.trim().toLowerCase();
@@ -506,12 +625,6 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
   const visibleIpos  = (showAllIpos || !!qNorm) ? sortedIpos : sortedIpos.slice(0, 10);
   const hasMoreIpos  = !qNorm && sortedIpos.length > 10;
 
-  // Pool share alone -- total minus the personal allotted-PAN bonus, so the
-  // "separate and together" figures always add back to total_profit exactly.
-  const totalBonus     = d.total_bonus || 0;
-  const totalPoolShare = (d.total_profit || 0) - totalBonus;
-  const paidProfit     = d.paid_profit || 0;
-  const pendingProfit  = d.pending_profit || 0;
   const familyPans     = d.pans || null;   // only present for the family head (migration 011)
   const showIpoSearch  = ipos.length > 5;
   const showIpoChips   = inactiveCount > 0 || ipos.length > 5;
@@ -519,13 +632,16 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
   const hasPaidSettle    = ipos.some(p => p.settle_status === 'paid');
   const visiblePayouts = showAllPayouts ? payouts : payouts.slice(0, 6);
   const updatedLabel   = refreshing ? 'Updating…' : fmtUpdatedAgo(updatedAt);
+  const soloProfit     = !isFyScoped && d.solo_profit != null ? Number(d.solo_profit) : null;
+  const poolDelta      = soloProfit != null ? Math.round(scopedProfit - soloProfit) : null;
+  const blockedCap     = !isFyScoped && d.blocked_capital > 0 ? Number(d.blocked_capital) : 0;
 
   const statItems = [
     {
       key: 'profit',
-      label: isFamily ? 'Profit till date' : 'Your profit',
-      value: f(d.total_profit, { compact: true }),
-      tone: d.total_profit >= 0 ? 'var(--profit)' : 'var(--loss)',
+      label: isFyScoped ? `Profit (${activeFy})` : (isFamily ? 'Profit till date' : 'Your profit'),
+      value: f(scopedProfit, { compact: true }),
+      tone: scopedProfit >= 0 ? 'var(--profit)' : 'var(--loss)',
       sub: totalBonus !== 0
         ? `${f(totalPoolShare, { compact: true })} pool share + ${f(totalBonus, { compact: true })} bonus`
         : (pendingProfit !== 0 ? f(pendingProfit, { compact: true }) + ' pending' : 'all settled'),
@@ -544,17 +660,24 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
       tone: 'var(--warn)',
       sub: 'kept personally, on top of your pool share',
     }] : []),
-    ...(xirr != null ? [{
+    ...(!isFyScoped && xirr != null ? [{
       key: 'xirr',
       label: 'Your XIRR',
       value: xirrLabel,
       tone: xirr >= 0 ? 'var(--profit)' : 'var(--loss)',
       sub: 'annualised return',
     }] : []),
+    ...(blockedCap > 0 ? [{
+      key: 'blocked',
+      label: 'Blocked in ASBA',
+      value: f(blockedCap, { compact: true }),
+      tone: 'var(--info)',
+      sub: `across ${d.blocked_ipos || 1} pending IPO${(d.blocked_ipos || 1) === 1 ? '' : 's'}`,
+    }] : []),
     {
       key: 'applied',
       label: 'IPOs applied',
-      value: d.ipos_applied || 0,
+      value: iposAppliedCnt,
       sub: `${applied} ${isFamily ? 'PAN applications' : 'applications'}`,
     },
     {
@@ -673,6 +796,46 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
         </Card>
       )}
 
+      {awaitingIpos.length > 0 && (
+        <Card pad={0}>
+          <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+            <div>
+              <div style={{ fontSize: 13.5, fontWeight: 800, display: 'flex', alignItems: 'center', gap: 7 }}>
+                Awaiting allotment &amp; listing
+                <Badge tone="info" style={{ fontSize: 10 }}>{awaitingIpos.length}</Badge>
+              </div>
+              <div style={{ fontSize: 11.5, color: 'var(--ink-3)', marginTop: 1 }}>Closed applications awaiting results · tap to view PANs</div>
+            </div>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column' }}>
+            {awaitingIpos.map((ap, idx) => (
+              <div key={ap.ipo_id} onClick={() => setSelectedIpo(ap)} className="ui-row-hover"
+                style={{
+                  padding: '11px 16px',
+                  borderTop: idx === 0 ? 'none' : '1px solid var(--border)',
+                  display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, cursor: 'pointer',
+                }}>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: 13, fontWeight: 800, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <span>{ap.name}</span>
+                    <Badge tone={ap.type === 'SME' ? 'sme' : 'mainboard'} style={{ fontSize: 10 }}>{ap.type}</Badge>
+                  </div>
+                  <div style={{ fontSize: 11.5, color: 'var(--ink-3)', marginTop: 2 }}>
+                    {ap.applied} {ap.applied === 1 ? 'PAN' : 'PANs'} applied
+                    {ap.allot_date && ` · Allot ${fmtShortDate(ap.allot_date)}`}
+                    {ap.list_date && ` · List ${fmtShortDate(ap.list_date)}`}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                  <Badge tone="info" style={{ fontSize: 10 }}>Awaiting results</Badge>
+                  <Icon name="chevR" size={14} color="var(--ink-3)" />
+                </div>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
+
       {d.rank && d.total_members > 1 && (
         <Card pad={16} style={{
           display: 'flex', alignItems: 'center', gap: 12,
@@ -686,13 +849,37 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
           }}>
             {d.rank <= 3 ? '🏆' : '#' + d.rank}
           </div>
-          <div style={{ minWidth: 0 }}>
+          <div style={{ minWidth: 0, flex: 1 }}>
             <div style={{ fontSize: 14.5, fontWeight: 800 }}>
               {d.rank === 1 ? "You're #1" : `Ranked #${d.rank}`} of {d.total_members} members
             </div>
-            <div style={{ fontSize: 12, color: 'var(--ink-3)' }}>by total profit across the pool</div>
+            <div style={{ fontSize: 12, color: 'var(--ink-3)' }}>
+              {d.rank === 1
+                ? 'Leading the pool by total profit'
+                : (d.next_rank_gap > 0 ? `${f(d.next_rank_gap, { compact: true })} behind #${d.rank - 1} · ` : '') + 'by total profit across the pool'}
+            </div>
           </div>
         </Card>
+      )}
+
+      {fyList.length > 1 && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          <span style={{ fontSize: 11.5, color: 'var(--ink-3)', fontWeight: 700, marginRight: 2 }}>Period:</span>
+          {[['all', 'All-time'], ...fyList.map(fy => [fy, fy])].map(([key, label]) => {
+            const active = activeFy === key;
+            return (
+              <button key={key} type="button" onClick={() => { setFyFilter(key); setShowAllIpos(false); setShowAllPayouts(false); }}
+                style={{
+                  border: '1px solid', borderColor: active ? 'var(--brand)' : 'var(--border)',
+                  background: active ? 'var(--brand-tint)' : 'var(--surface)',
+                  color: active ? 'var(--brand)' : 'var(--ink-2)',
+                  borderRadius: 999, padding: '4px 11px', fontSize: 11.5, fontWeight: 700, cursor: 'pointer',
+                }}>
+                {label}
+              </button>
+            );
+          })}
+        </div>
       )}
 
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
@@ -700,6 +887,76 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
           <Stat key={s.key} label={s.label} value={s.value} tone={s.tone} sub={s.sub} wide={oddStats && idx === 0} />
         ))}
       </div>
+
+      {(poolDelta != null || (bestIpo && (bestIpo.profit || 0) > 0)) && (
+        <div style={{ display: 'grid', gridTemplateColumns: (poolDelta != null && bestIpo && bestIpo.profit > 0) ? '1fr 1fr' : '1fr', gap: 10 }}>
+          {poolDelta != null && (
+            <Card pad={14} style={{
+              background: poolDelta > 0 ? 'var(--profit-soft)' : 'var(--surface)',
+              border: poolDelta > 0 ? '1px solid var(--profit)' : undefined,
+            }}>
+              <div style={{ fontSize: 11.5, color: 'var(--ink-2)', fontWeight: 700 }}>Pooled vs going solo</div>
+              <div className="num" style={{ fontSize: 18, fontWeight: 800, color: poolDelta >= 0 ? 'var(--profit)' : 'var(--loss)', marginTop: 3 }}>
+                {poolDelta >= 0 ? '+' : ''}{f(poolDelta, { compact: true })} {poolDelta >= 0 ? 'gained' : 'shared'}
+              </div>
+              <div style={{ fontSize: 11, color: 'var(--ink-3)', marginTop: 2 }}>
+                Solo on own allotments: {f(soloProfit, { compact: true })}
+              </div>
+            </Card>
+          )}
+          {bestIpo && (bestIpo.profit || 0) > 0 && (
+            <Card pad={14} onClick={() => setSelectedIpo(bestIpo)} className="ui-row-hover" style={{ cursor: 'pointer' }}>
+              <div style={{ fontSize: 11.5, color: 'var(--ink-3)', fontWeight: 700 }}>Best IPO win</div>
+              <div className="num" style={{ fontSize: 18, fontWeight: 800, color: 'var(--profit)', marginTop: 3 }}>
+                {f(bestIpo.profit, { compact: true })}
+              </div>
+              <div style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--ink-2)', marginTop: 2 }}>
+                {bestIpo.short} · {bestIpo.type} ›
+              </div>
+            </Card>
+          )}
+        </div>
+      )}
+
+      <MemberMonthlyChart months={monthlyData} f={f} />
+
+      {(boardStats.length > 0 || (!isFyScoped && Array.isArray(d.cat_split) && d.cat_split.length > 0)) && (
+        <Card pad={15}>
+          <div style={{ fontSize: 13.5, fontWeight: 800, marginBottom: 10 }}>Profit breakdown</div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {boardStats.length > 0 && (
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                {boardStats.map(b => (
+                  <div key={b.type} style={{ flex: '1 1 130px', padding: '9px 12px', borderRadius: 'var(--r-sm)', background: 'var(--surface-2)', border: '1px solid var(--border)' }}>
+                    <div style={{ fontSize: 11, color: 'var(--ink-3)', fontWeight: 700 }}>{b.type} ({b.count} IPOs)</div>
+                    <div className="num" style={{ fontSize: 15, fontWeight: 800, color: b.profit >= 0 ? 'var(--profit)' : 'var(--loss)', marginTop: 2 }}>
+                      {f(b.profit, { compact: true })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+            {!isFyScoped && Array.isArray(d.cat_split) && d.cat_split.length > 0 && (() => {
+              const maxCat = Math.max(1, ...d.cat_split.map(c => Math.abs(c.profit || 0)));
+              return (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+                  {d.cat_split.map(c => (
+                    <div key={c.category} style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                      <div style={{ width: 62, fontSize: 11.5, fontWeight: 700, color: 'var(--ink-2)' }}>{c.category}</div>
+                      <div style={{ flex: 1, height: 7, borderRadius: 999, background: 'var(--surface-2)', overflow: 'hidden' }}>
+                        <div style={{ width: `${Math.round(Math.abs(c.profit || 0) / maxCat * 100)}%`, height: '100%', background: (c.profit || 0) >= 0 ? 'var(--profit)' : 'var(--loss)', borderRadius: 999 }} />
+                      </div>
+                      <div className="num" style={{ width: 72, textAlign: 'right', fontSize: 12, fontWeight: 800, color: (c.profit || 0) >= 0 ? 'var(--profit)' : 'var(--loss)' }}>
+                        {f(c.profit, { compact: true })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
+          </div>
+        </Card>
+      )}
 
       <Card pad={0}>
         <div style={{ padding: '14px 16px', borderBottom: '1px solid var(--border)' }}>
@@ -840,10 +1097,14 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
             {visiblePayouts.map((po, idx) => {
               const isPaid = po.status === 'paid';
               return (
-                <div key={po.id || (po.ipo_id + '_' + po.category + '_' + idx)} style={{
+                <div key={po.id || (po.ipo_id + '_' + po.category + '_' + idx)}
+                  onClick={() => setSelectedIpo({ ipo_id: po.ipo_id, name: po.name, short: po.short, type: po.type })}
+                  className="ui-row-hover"
+                  style={{
                   padding: '11px 16px',
                   borderTop: idx === 0 ? 'none' : '1px solid var(--border)',
                   display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12,
+                  cursor: 'pointer',
                 }}>
                   <div style={{ minWidth: 0 }}>
                     <div style={{ fontSize: 13, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
@@ -851,6 +1112,7 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
                       <Badge tone={po.category === 'SME' ? 'sme' : 'neutral'} style={{ fontSize: 10 }}>
                         {po.type === 'SME' && po.category === 'Retail' ? 'Individual' : po.category}
                       </Badge>
+                      <span style={{ color: 'var(--ink-3)', fontSize: 11 }}>›</span>
                     </div>
                     <div style={{ fontSize: 11, color: 'var(--ink-3)', marginTop: 2 }}>
                       {isPaid && po.paid_date ? `Paid on ${fmtShortDate(po.paid_date)}` : isPaid ? 'Marked paid' : 'Pending transfer'}
@@ -920,7 +1182,12 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
                     <tr key={p.pan_id} style={{ borderTop: '1px solid var(--border)' }}>
                       <td style={{ padding: '11px 16px' }}>
                         <div style={{ fontSize: 13, fontWeight: 700 }}>{p.holder}</div>
-                        <div style={{ fontSize: 11, color: 'var(--ink-3)' }}>{p.relation}</div>
+                        <div style={{ fontSize: 11, color: 'var(--ink-3)' }}>
+                          {p.relation}
+                          {p.applied != null && (
+                            <span> · {p.allotted || 0}/{p.applied} allotted{p.applied > 0 ? ` (${Math.round(((p.allotted || 0) / p.applied) * 100)}%)` : ''}</span>
+                          )}
+                        </div>
                       </td>
                       {hasAnyBonus && (
                         <td className="num" style={{ padding: '11px 16px', textAlign: 'right', fontWeight: 700, color: 'var(--warn)' }}>{p.bonus ? f(p.bonus, { compact: true }) : '—'}</td>

@@ -303,8 +303,16 @@ async function run() {
       pending_profit: 4500,
       total_profit: 16500,
       total_bonus: 500,
+      solo_profit: 10000,
+      blocked_capital: 210000,
+      blocked_ipos: 2,
       rank: 2,
       total_members: 8,
+      next_rank_gap: 3500,
+      cat_split: [
+        { category: 'bHNI', profit: 12000, bonus: 500 },
+        { category: 'Retail', profit: 4500, bonus: 0 },
+      ],
       cashflows: [],
       open_ipos: [
         { id: 'open1', name: 'Acme Tech IPO', short: 'Acme', type: 'Mainboard', status: 'Open', band_low: 100, band_high: 105, close_date: isoDay(3), can_apply: true, my_applied: 1, total_pans: 2 },
@@ -312,19 +320,19 @@ async function run() {
       ],
       payouts: [
         { id: 's1', ipo_id: 'i1', short: 'Alpha', name: 'Alpha', type: 'Mainboard', category: 'Retail', amount: 4500, bonus: 0, status: 'pending', paid_date: null },
-        { id: 's2', ipo_id: 'i2', short: 'Gamma', name: 'Gamma', type: 'SME', category: 'Retail', amount: 12000, bonus: 500, status: 'paid', paid_date: '2026-11-10' },
+        { id: 's2', ipo_id: 'i2', short: 'Gamma', name: 'Gamma', type: 'SME', category: 'Retail', amount: 12000, bonus: 500, status: 'paid', paid_date: '2026-02-10' },
       ],
       ipos: [
-        { ipo_id: 'i1', name: 'Alpha Industries', short: 'Alpha', type: 'Mainboard', applied: 2, allotted: 1, profit: 4500, settle_status: 'pending' },
-        { ipo_id: 'i2', name: 'Gamma SME', short: 'Gamma', type: 'SME', applied: 2, allotted: 1, profit: 12000, settle_status: 'paid' },
-        { ipo_id: 'i3', name: 'Delta Motors', short: 'Delta', type: 'Mainboard', applied: 2, allotted: 0, profit: 0, settle_status: '-' },
-        { ipo_id: 'i4', name: 'Epsilon Labs', short: 'Epsilon', type: 'Mainboard', applied: 2, allotted: 1, profit: 0, settle_status: 'awaiting' },
-        { ipo_id: 'i5', name: 'Zeta Power', short: 'Zeta', type: 'Mainboard', applied: 1, allotted: 0, allot_state: 'pending', profit: 0, settle_status: '-' },
-        { ipo_id: 'i6', name: 'Eta Infra', short: 'Eta', type: 'Mainboard', applied: 1, allotted: 0, allot_state: 'not_allotted', profit: 0, settle_status: '-' },
+        { ipo_id: 'i1', name: 'Alpha Industries', short: 'Alpha', type: 'Mainboard', live_status: 'Listed', date: '2026-11-10', applied: 2, allotted: 1, profit: 4500, paid: 0, bonus: 0, settle_status: 'pending' },
+        { ipo_id: 'i2', name: 'Gamma SME', short: 'Gamma', type: 'SME', live_status: 'Listed', date: '2026-02-10', applied: 2, allotted: 1, profit: 12000, paid: 12000, bonus: 500, settle_status: 'paid' },
+        { ipo_id: 'i3', name: 'Delta Motors', short: 'Delta', type: 'Mainboard', live_status: 'Listed', date: '2026-10-10', applied: 2, allotted: 0, profit: 0, paid: 0, bonus: 0, settle_status: '-' },
+        { ipo_id: 'i4', name: 'Epsilon Labs', short: 'Epsilon', type: 'Mainboard', live_status: 'Listed', date: '2026-10-20', applied: 2, allotted: 1, profit: 0, paid: 0, bonus: 0, settle_status: 'awaiting' },
+        { ipo_id: 'i5', name: 'Zeta Power', short: 'Zeta', type: 'Mainboard', live_status: 'Closed', date: isoDay(-1), allot_date: isoDay(1), list_date: isoDay(3), applied: 1, allotted: 0, allot_state: 'pending', profit: 0, paid: 0, bonus: 0, settle_status: '-' },
+        { ipo_id: 'i6', name: 'Eta Infra', short: 'Eta', type: 'Mainboard', live_status: 'Listed', date: '2026-09-15', applied: 1, allotted: 0, allot_state: 'not_allotted', profit: 0, paid: 0, bonus: 0, settle_status: '-' },
       ],
       pans: [
-        { pan_id: 'p1', holder: 'Venkat', relation: 'Self', pool_share: 8000, bonus: 0, total: 8000 },
-        { pan_id: 'p2', holder: 'Spouse', relation: 'Spouse', pool_share: 8000, bonus: 500, total: 8500 },
+        { pan_id: 'p1', holder: 'Venkat', relation: 'Self', applied: 6, allotted: 2, pool_share: 8000, bonus: 0, total: 8000 },
+        { pan_id: 'p2', holder: 'Spouse', relation: 'Spouse', applied: 4, allotted: 1, pool_share: 8000, bonus: 500, total: 8500 },
       ],
     };
     const cacheKey = 'ipopool_member_summary_v2_' + session.memberId + '_head';
@@ -353,6 +361,35 @@ async function run() {
       && /Settlement payouts/.test(txt)
       && /Individual profit/.test(txt),
       txt.slice(0, 400));
+
+    check('MemberSummary renders Awaiting allotment card, Blocked ASBA, Pooled vs solo, Rank gap, Monthly chart, Breakdown, and PAN hit counts',
+      /Awaiting allotment & listing/.test(txt)
+      && /Zeta Power/.test(txt)
+      && /Blocked in ASBA/.test(txt)
+      && /₹2\.10 L/.test(txt)
+      && /Pooled vs going solo/.test(txt)
+      && /\+\s*₹6,500\s+gained/.test(txt)
+      && /Best IPO win/.test(txt)
+      && /₹3,500 behind #1/.test(txt)
+      && /Monthly profit trend/.test(txt)
+      && findNodes(summaryTree, n => n.tag === 'svg' && n.props['aria-label'] === 'Monthly profit trend chart').length === 1
+      && /Profit breakdown/.test(txt)
+      && /bHNI/.test(txt)
+      && /2\s*\/\s*6\s+allotted/.test(txt),
+      txt.slice(-600));
+
+    // FY period filter narrows KPIs & tables cleanly
+    const fyBtn = findNodes(summaryTree, n => n.tag === 'button' && collectText(n).trim() === 'FY 25-26')[0];
+    check('MemberSummary renders FY period filter buttons (All-time, FY 26-27, FY 25-26)', !!fyBtn);
+    if (fyBtn) {
+      fyBtn.props.onClick();
+      const fyTree = renderNode(React.createElement(MemberSummary, { session, refreshNonce: 0 }));
+      const fyTxt = collectText(fyTree);
+      check('Selecting FY 25-26 scopes KPIs & IPOs to FY 25-26 only (₹12,000 Gamma)',
+        /Profit \(FY 25-26\)/.test(fyTxt) && /Gamma/.test(fyTxt) && !/Alpha Industries/.test(fyTxt),
+        fyTxt.slice(0, 450));
+      findNodes(fyTree, n => n.tag === 'button' && collectText(n).trim() === 'All-time')[0].props.onClick();
+    }
 
     // Clicking Open IPO row triggers onOpenApply with open1
     const applyRow = findNodes(summaryTree, n => n.tag === 'div' && typeof n.props.onClick === 'function' && /Acme Tech IPO/.test(collectText(n)))[0];
