@@ -357,7 +357,7 @@ BEGIN
     'blocked_ipos',    (SELECT blocked_ipos FROM blocked_asba),
     'rank',           (SELECT rnk FROM ranked WHERE member_id = v_member_id),
     'total_members',  (SELECT count(*) FROM ranked),
-    'next_rank_gap',  (SELECT min(r2.total_profit) - r1.total_profit FROM ranked r1, ranked r2 WHERE r1.member_id = v_member_id AND r2.total_profit > r1.total_profit),
+    'next_rank_gap',  (SELECT min(r2.total_profit - r1.total_profit) FROM ranked r1 JOIN ranked r2 ON r2.total_profit > r1.total_profit WHERE r1.member_id = v_member_id),
     'cat_split', coalesce((
       SELECT jsonb_agg(jsonb_build_object('category', category, 'profit', profit, 'bonus', bonus) ORDER BY profit DESC)
       FROM cat_split_rows WHERE profit <> 0 OR bonus <> 0

@@ -441,6 +441,7 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
   const [loading,    setLoading]    = useState(!data);
   const [refreshing, setRefreshing] = useState(false);
   const [err,        setErr]        = useState('');
+  const [errInfo,    setErrInfo]    = useState('');
   const [fyFilter,   setFyFilter]   = useState('all'); // 'all' | 'FY 26-27' | ...
   const [ipoQuery,   setIpoQuery]   = useState('');
   const [ipoFilter,  setIpoFilter]  = useState('impact'); // 'impact' | 'none' | 'all' | 'pending' | 'paid'
@@ -470,7 +471,7 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
 
   useEffect(() => {
     let alive = true;
-    setErr('');
+    setErr(''); setErrInfo('');
     if (data) setRefreshing(true); else setLoading(true);
     if (onRefreshingChange) onRefreshingChange(true);
     window.MemberAPI.summary(session)
@@ -489,9 +490,14 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
         setRefreshing(false);
         if (onRefreshingChange) onRefreshingChange(false);
       })
-      .catch(() => {
+      .catch(e => {
         if (!alive) return;
-        setErr('Could not load your profits. Please try again.');
+        console.error('[IPOPool] summary failed', e);
+        if (!e?.sessionExpired) {
+          setErr('Could not load your profits. Please try again.');
+          const info = [e && e.code, e && e.message, e && e.details].filter(Boolean).join(' · ');
+          if (info) setErrInfo(info);
+        }
         setLoading(false);
         setRefreshing(false);
         if (onRefreshingChange) onRefreshingChange(false);
@@ -504,6 +510,7 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
     return (
       <Card pad={28} style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12 }}>
         <div style={{ color: 'var(--loss)', fontSize: 13.5, fontWeight: 700 }}>{err}</div>
+        {errInfo && <div style={{ color: 'var(--ink-3)', fontSize: 11.5, wordBreak: 'break-word', maxWidth: 420 }}>{errInfo}</div>}
         {onRefresh && (
           <Button variant="primary" size="sm" icon="refresh" onClick={onRefresh}>Retry</Button>
         )}
@@ -714,8 +721,11 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
 
       {err && data && (
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '9px 12px', borderRadius: 'var(--r-sm)', background: 'var(--warn-soft)', color: 'var(--warn)', fontSize: 12, fontWeight: 700 }}>
-          <span>Could not refresh latest numbers — showing saved view.</span>
-          {onRefresh && <button onClick={onRefresh} style={{ border: 'none', background: 'none', color: 'inherit', fontWeight: 800, textDecoration: 'underline', cursor: 'pointer', padding: 0 }}>Retry</button>}
+          <div style={{ minWidth: 0 }}>
+            <div>Could not refresh latest numbers — showing saved view.</div>
+            {errInfo && <div style={{ fontSize: 11, fontWeight: 600, opacity: 0.85, marginTop: 2, wordBreak: 'break-word' }}>{errInfo}</div>}
+          </div>
+          {onRefresh && <button onClick={onRefresh} style={{ border: 'none', background: 'none', color: 'inherit', fontWeight: 800, textDecoration: 'underline', cursor: 'pointer', padding: 0, flexShrink: 0 }}>Retry</button>}
         </div>
       )}
 

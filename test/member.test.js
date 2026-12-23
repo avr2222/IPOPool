@@ -468,6 +468,23 @@ async function run() {
       && /Retry/.test(modalErrTxt),
       modalErrTxt.slice(0, 300));
 
+    // Cached MemberSummary banner surfaces DB error code & message alongside Retry when refresh fails
+    env.rt.reset();
+    env.ls.setItem('ipopool_member_summary_t_t1', JSON.stringify({ ...sampleData, _cachedAt: Date.now() }));
+    env.setRpcHandler(async (name) => {
+      if (name === 'member_summary_t') return { data: null, error: { code: '42803', message: 'must appear in GROUP BY' } };
+      return { data: null, error: null };
+    });
+    renderNode(React.createElement(MemberSummary, { session: { ...session, key: session.token }, refreshNonce: 0, onRefresh: () => {} }));
+    await env.rt.flushEffects();
+    const cachedErrTxt = collectText(renderNode(React.createElement(MemberSummary, { session: { ...session, key: session.token }, refreshNonce: 0, onRefresh: () => {} })));
+    check('MemberSummary cached-view warning banner surfaces SQL/RPC error code & message alongside Retry',
+      /Could not refresh latest numbers/.test(cachedErrTxt)
+      && /42803/.test(cachedErrTxt)
+      && /must appear in GROUP BY/.test(cachedErrTxt)
+      && /Retry/.test(cachedErrTxt),
+      cachedErrTxt.slice(0, 350));
+
     // MemberApply Who's applied search box filters rows
     env.setRpcHandler(async (name) => {
       if (name === 'my_ipo_applications_t') return { data: [{ pan_id: 'p1', category: 'Retail', lots: 1, allot_status: 'pending' }], error: null };
