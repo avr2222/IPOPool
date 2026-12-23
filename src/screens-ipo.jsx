@@ -32,7 +32,8 @@ function IpoDetails({ id, navigate }) {
   const [appFilter, setAppFilter] = useState('all');
   const aq = appQuery.trim().toLowerCase();
   const filteredAllots = allotsBase.filter(a => {
-    if (appFilter !== 'all' && a.status !== appFilter) return false;
+    if (appFilter === 'funded') { if (!D.fundingFor(a.appId).mode) return false; }
+    else if (appFilter !== 'all' && a.status !== appFilter) return false;
     if (!aq) return true;
     const p = D.pan(a.pan);
     const m = p ? D.member(p.member) : null;
@@ -164,7 +165,7 @@ function IpoDetails({ id, navigate }) {
               placeholder="Search applicant or PAN…" aria-label="Search IPO applicants"
               style={{ width: 195, padding: '6px 10px', borderRadius: 'var(--r-sm)', border: '1px solid var(--border-strong)', background: 'var(--surface)', color: 'var(--ink)', fontSize: 12.5, outline: 'none' }} />
             <div style={{ display: 'flex', gap: 4 }}>
-              {[['all', 'All'], ['allotted', 'Allotted'], ['not_allotted', 'Not allotted']].map(([k, lbl]) => {
+              {[['all', 'All'], ['allotted', 'Allotted'], ['not_allotted', 'Not allotted'], ['funded', 'Group funded']].map(([k, lbl]) => {
                 const active = appFilter === k;
                 return (
                   <button key={k} type="button" onClick={() => setAppFilter(k)}
@@ -205,6 +206,16 @@ function IpoDetails({ id, navigate }) {
                         <div>
                           <div style={{ fontWeight: 700, fontSize: 13.5 }}>{pan?.holder || '—'}</div>
                           <div className="num" style={{ fontSize: 11.5, color: 'var(--ink-3)' }}>{pan?.pan || ''}</div>
+                          {(() => {
+                            const fs = window.fmtFundingSummary && window.fmtFundingSummary(a.appId);
+                            if (!fs) return null;
+                            return (
+                              <div style={{ marginTop: 4, display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                                <Badge tone="brand" icon="groups" style={{ fontSize: 9.5, padding: '1px 6px' }}>{fs.modeLabel}</Badge>
+                                <span style={{ fontSize: 11, color: 'var(--ink-2)', fontWeight: 600 }}>{fs.text}</span>
+                              </div>
+                            );
+                          })()}
                         </div>
                       </div>
                     </td>

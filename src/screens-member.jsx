@@ -103,6 +103,7 @@ function MemberPortal({ ipoId, dark, onToggleDark, onSwitchToAdmin }) {
   // waiting for getApplyIpo to resolve first.
   const [appsPromise, setAppsPromise] = useState(null);
   const [gridPromise, setGridPromise] = useState(null);
+  const [membersPromise, setMembersPromise] = useState(null);
   useEffect(() => {
     setInternalApplyIpo(null);
     setTab(applyMode ? 'apply' : 'summary');
@@ -121,6 +122,11 @@ function MemberPortal({ ipoId, dark, onToggleDark, onSwitchToAdmin }) {
     setAppsPromise(window.MemberAPI.myIpoApplications(session, ipoId));
     setGridPromise(window.MemberAPI.ipoApplicants(session, ipoId));
   }, [applyMode, ipoId, session && session.key]);
+
+  useEffect(() => {
+    if (!session || !session.token || !window.MemberAPI || !window.MemberAPI.poolMembers) { setMembersPromise(null); return; }
+    setMembersPromise(window.MemberAPI.poolMembers(session));
+  }, [session && session.key]);
 
   // Refresh the member's active PAN list in the background so newly added or
   // updated family PANs appear on already-logged-in phones without logging out.
@@ -247,7 +253,7 @@ function MemberPortal({ ipoId, dark, onToggleDark, onSwitchToAdmin }) {
                   }}>
                     <Icon name="chevL" size={15} /> Back to My profits
                   </button>
-                  <MemberApply ipo={internalApplyIpo} ipoId={internalApplyIpo.id} session={session}
+                  <MemberApply ipo={internalApplyIpo} ipoId={internalApplyIpo.id} session={session} membersPromise={membersPromise}
                     onSubmitted={() => setRefreshNonce(n => n + 1)}
                     onDoneBack={() => setInternalApplyIpo(null)} />
                 </>
@@ -270,7 +276,7 @@ function MemberPortal({ ipoId, dark, onToggleDark, onSwitchToAdmin }) {
                   )}
                   {applyMode && tab === 'apply'
                     ? (ipo
-                        ? <MemberApply ipo={ipo} ipoId={ipoId} session={session} appsPromise={appsPromise} gridPromise={gridPromise}
+                        ? <MemberApply ipo={ipo} ipoId={ipoId} session={session} appsPromise={appsPromise} gridPromise={gridPromise} membersPromise={membersPromise}
                             onSubmitted={() => setRefreshNonce(n => n + 1)} />
                         : <Card pad={28} style={{ textAlign: 'center', color: 'var(--ink-3)', fontSize: 13.5 }}>Loading…</Card>)
                     : <MemberSummary session={session} refreshNonce={refreshNonce}
@@ -1262,6 +1268,12 @@ function MemberIpoDetailModal({ ipoRow, session, cacheRef, onClose }) {
                     : 'Awaiting results'}
                 </Badge>
               )}
+              {ipo.combo && (
+                <Badge tone="brand" icon="pool" style={{ fontSize: 10 }}>
+                  Combo: {(ipo.combo.ipos || []).map(x => x.short).join(' + ')}
+                  {Array.isArray(ipo.combo.categories) && ipo.combo.categories.length ? ` (${ipo.combo.categories.join(', ')})` : ''}
+                </Badge>
+              )}
             </div>
           </div>
           <IconButton name="x" size={32} onClick={onClose} />
@@ -1593,7 +1605,38 @@ function MemberLogin({ ipo, onLogin, expired, applyMode, onSwitchToAdmin }) {
   );
 }
 
-function MemberApply({ ipo, ipoId, session, appsPromise, gridPromise, onSubmitted, onDoneBack }) {
+function hydrateApplyRow(a, isSME) {
+  const smeMax = window.SME_INDIVIDUAL_MAX_LOTS || SME_INDIVIDUAL_MAX_LOTS_FALLBACK;
+  const rawMode = a && a.funding_mode;
+  const mode = (rawMode === 'equal' || rawMode === 'amount' || rawMode === 'percent') ? rawMode : (rawMode === 'pans' ? 'equal' : 'off');
+  let holderAmount = '';
+  const funders = [];
+  if (mode !== 'off' && Array.isArray(a && a.contributors)) {
+    a.contributors.forEach(c => {
+      if (c.pan_id && c.pan_id === a.pan_id) {
+        holderAmount = c.amount != null ? String(c.amount) : '';
+      } else if (c.member_id || c.pan_id) {
+        funders.push({
+          panId: c.pan_id || null,
+          memberId: c.member_id || null,
+          memberName: c.member_name || c.holder || 'Member',
+          amount: c.amount != null ? String(c.amount) : '',
+        });
+      }
+    });
+  }
+  return {
+    on: true,
+    category: (a && a.category) || 'Retail',
+    lots: (a && a.lots) || (isSME ? smeMax : 1),
+    fundingMode: mode,
+    holderAmount,
+    funders,
+    funderQuery: '',
+  };
+}
+
+function MemberApply({ ipo, ipoId, session, appsPromise, gridPromise, membersPromise, onSubmitted, onDoneBack }) {
   const isSME = ipo && ipo.type === 'SME';
   const pans  = session.pans || [];
   const f = (n, o) => (window.fmtINR ? window.fmtINR(n, o) : '₹' + (n || 0));
@@ -1604,22 +1647,31 @@ function MemberApply({ ipo, ipoId, session, appsPromise, gridPromise, onSubmitte
   const lotSize  = Number(ipo && ipo.lot_size)  || 0;
   const lotValue = Number(ipo && ipo.lot_value) || (lotSize * (Number(ipo && ipo.band_high) || 0)) || 0;
 
-  // Per-PAN application state: { [panId]: { on, category, lots } }
-  // SME's Individual bucket is a fixed 2 lots (SEBI, since 1 Jul 2025), not a
-  // 1-lot floor — default straight to that so a family applying Retail-style
-  // for an SME IPO doesn't have to notice and correct it themselves.
+  // Per-PAN application state: { [panId]: { on, category, lots, fundingMode, holderAmount, funders } }
+  const defaultRow = () => {
+    const smeMax = window.SME_INDIVIDUAL_MAX_LOTS || SME_INDIVIDUAL_MAX_LOTS_FALLBACK;
+    return { on: false, category: 'Retail', lots: isSME ? smeMax : 1, fundingMode: 'off', holderAmount: '', funders: [], funderQuery: '' };
+  };
   const [rows, setRows] = useState(() => {
     const init = {};
-    const smeMax = window.SME_INDIVIDUAL_MAX_LOTS || SME_INDIVIDUAL_MAX_LOTS_FALLBACK;
-    pans.forEach(p => { init[p.id] = { on: false, category: 'Retail', lots: isSME ? smeMax : 1 }; });
+    pans.forEach(p => { init[p.id] = defaultRow(); });
     return init;
   });
   const [appliedIds, setAppliedIds] = useState({});   // { [panId]: allot_status } — already-applied PANs
   const [existingApps, setExistingApps] = useState(null);
+  const [poolMembers, setPoolMembers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [saving,  setSaving]  = useState(false);
   const [err,     setErr]     = useState('');
   const [done,    setDone]    = useState(null);   // { count, updated } after success
+
+  useEffect(() => {
+    if (!session || !session.token || !window.MemberAPI || !window.MemberAPI.poolMembers) return;
+    let alive = true;
+    const req = membersPromise || window.MemberAPI.poolMembers(session);
+    req.then(list => { if (alive && Array.isArray(list)) setPoolMembers(list); }).catch(() => {});
+    return () => { alive = false; };
+  }, [session && session.key, membersPromise]);
 
   // Load the member's existing applications for this IPO, so re-opening the link
   // edits the current application instead of starting blank.
@@ -1642,10 +1694,7 @@ function MemberApply({ ipo, ipoId, session, appsPromise, gridPromise, onSubmitte
         setRows(prev => {
           const next = { ...prev };
           list.forEach(a => {
-            // Keep whatever category the saved application already has — including
-            // a legacy 'SME' value from before this app split SME into Retail/
-            // sHNI/bHNI — rather than silently rewriting it under the member.
-            next[a.pan_id] = { on: true, category: a.category || 'Retail', lots: a.lots || 1 };
+            next[a.pan_id] = hydrateApplyRow(a, isSME);
           });
           return next;
         });
@@ -1660,7 +1709,6 @@ function MemberApply({ ipo, ipoId, session, appsPromise, gridPromise, onSubmitte
   // application for them without disturbing user edits on existing PANs.
   const pansSig = pans.map(p => p.id).join(',');
   useEffect(() => {
-    const smeMax = window.SME_INDIVIDUAL_MAX_LOTS || SME_INDIVIDUAL_MAX_LOTS_FALLBACK;
     setRows(prev => {
       let dirty = false;
       const next = { ...prev };
@@ -1668,9 +1716,7 @@ function MemberApply({ ipo, ipoId, session, appsPromise, gridPromise, onSubmitte
         if (!next[p.id]) {
           dirty = true;
           const savedApp = existingApps && existingApps[p.id];
-          next[p.id] = savedApp
-            ? { on: true, category: savedApp.category || 'Retail', lots: savedApp.lots || 1 }
-            : { on: false, category: 'Retail', lots: isSME ? smeMax : 1 };
+          next[p.id] = savedApp ? hydrateApplyRow(savedApp, isSME) : defaultRow();
         }
       });
       return dirty ? next : prev;
@@ -1678,23 +1724,70 @@ function MemberApply({ ipo, ipoId, session, appsPromise, gridPromise, onSubmitte
   }, [pansSig, existingApps, isSME]);
 
   const setRow = (id, patch) => setRows(prev => ({ ...prev, [id]: { ...prev[id], ...patch } }));
+  const addFunderToRow = (panId, member) => setRows(prev => {
+    const cur = prev[panId] || defaultRow();
+    const list = cur.funders || [];
+    if (list.some(x => x.memberId === member.id && !x.panId)) return prev;
+    return {
+      ...prev,
+      [panId]: { ...cur, funderQuery: '', funders: [...list, { panId: null, memberId: member.id, memberName: member.name, amount: '' }] },
+    };
+  });
+  const removeFunderFromRow = (panId, idx) => setRows(prev => {
+    const cur = prev[panId] || defaultRow();
+    return { ...prev, [panId]: { ...cur, funders: (cur.funders || []).filter((_, i) => i !== idx) } };
+  });
+  const setFunderAmount = (panId, idx, val) => setRows(prev => {
+    const cur = prev[panId] || defaultRow();
+    return { ...prev, [panId]: { ...cur, funders: (cur.funders || []).map((x, i) => i === idx ? { ...x, amount: val } : x) } };
+  });
+
   const selected    = pans.filter(p => rows[p.id] && rows[p.id].on);
   const hasExisting = Object.keys(appliedIds).length > 0;
-  // Once the IPO's own close date has passed, a member can no longer submit
-  // or edit their application — only the admin still can (submit_applications
-  // enforces this server-side too; this is just so a member sees a clear
-  // message instead of a raw error after filling out the form).
   const isClosed = ipo && ipo.close_date && new Date(ipo.close_date) < new Date(new Date().toDateString());
 
   const submit = async () => {
     if (!selected.length) { setErr('Select at least one PAN that applied.'); return; }
+    for (const p of selected) {
+      const r = rows[p.id] || {};
+      const fm = r.fundingMode || 'off';
+      if (fm !== 'off') {
+        const list = r.funders || [];
+        if (!list.length) { setErr(`Add at least one funding member for ${p.holder}, or switch Funding back to Self.`); return; }
+        const hAmt = parseFloat(r.holderAmount) || 0;
+        const sumAmt = hAmt + list.reduce((s, fn) => s + (parseFloat(fn.amount) || 0), 0);
+        if (fm === 'percent' && Math.round(sumAmt) !== 100) {
+          setErr(`Percentages for ${p.holder} must total 100% (currently ${Math.round(sumAmt)}%).`);
+          return;
+        }
+        if (fm === 'amount' && sumAmt <= 0) {
+          setErr(`Enter contribution amounts (₹) for ${p.holder}, or pick Equal split.`);
+          return;
+        }
+      }
+    }
     setSaving(true); setErr('');
     try {
-      const payload = selected.map(p => ({
-        pan_id: p.id,
-        category: rows[p.id].category,
-        lots: Math.max(1, parseInt(rows[p.id].lots, 10) || 1),
-      }));
+      const payload = selected.map(p => {
+        const r = rows[p.id] || {};
+        const fm = r.fundingMode && r.fundingMode !== 'off' ? r.fundingMode : null;
+        const prop = fm === 'amount' || fm === 'percent';
+        const contributors = fm ? [
+          { member_id: session.memberId, pan_id: p.id, amount: prop && r.holderAmount !== '' ? parseFloat(r.holderAmount) : null },
+          ...(r.funders || []).map(fn => ({
+            pan_id: fn.panId || null,
+            member_id: fn.memberId || null,
+            amount: prop && fn.amount !== '' ? parseFloat(fn.amount) : null,
+          })),
+        ] : [];
+        return {
+          pan_id: p.id,
+          category: r.category,
+          lots: Math.max(1, parseInt(r.lots, 10) || 1),
+          funding_mode: fm,
+          contributors,
+        };
+      });
       const res = await window.MemberAPI.submitApplications(session, ipo.id, payload);
       setDone({ count: (res && res.count) || payload.length, updated: hasExisting });
       if (onSubmitted) onSubmitted();
@@ -1818,6 +1911,7 @@ function MemberApply({ ipo, ipoId, session, appsPromise, gridPromise, onSubmitte
                 const shares = lots * lotSize;
                 const amount = lots * lotValue;
                 return (
+                <>
                 <div style={{ display: 'flex', gap: 10, marginTop: 11, marginLeft: 29, flexWrap: 'wrap', alignItems: 'center' }}>
                   {(() => {
                     const smeMax = window.SME_INDIVIDUAL_MAX_LOTS || SME_INDIVIDUAL_MAX_LOTS_FALLBACK;
@@ -1854,6 +1948,111 @@ function MemberApply({ ipo, ipoId, session, appsPromise, gridPromise, onSubmitte
                     </span>
                   )}
                 </div>
+                {(() => {
+                  const fm = r.fundingMode || 'off';
+                  const funders = r.funders || [];
+                  const fq = String(r.funderQuery || '').trim().toLowerCase();
+                  const pickedIds = new Set(funders.map(x => x.memberId).filter(Boolean));
+                  if (session.memberId) pickedIds.add(session.memberId);
+                  const availMembers = (poolMembers || []).filter(m =>
+                    !pickedIds.has(m.id) && (!fq || String(m.name || '').toLowerCase().includes(fq))
+                  );
+                  const prop = fm === 'amount' || fm === 'percent';
+                  const totalWeight = (parseFloat(r.holderAmount) || 0) + funders.reduce((s, fn) => s + (parseFloat(fn.amount) || 0), 0);
+                  const MODE_LABELS = [['off', 'Self-funded'], ['equal', 'Equal'], ['amount', 'By ₹'], ['percent', 'By %']];
+                  if (isClosed && fm === 'off') return null;
+                  return (
+                    <div style={{ marginTop: 10, marginLeft: 29, paddingTop: 9, borderTop: '1px dashed var(--border)' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <span style={{ fontSize: 11.5, color: 'var(--ink-3)', fontWeight: 700 }}>Funding:</span>
+                        {MODE_LABELS.map(([key, label]) => {
+                          const active = fm === key;
+                          return (
+                            <button key={key} type="button" disabled={isClosed}
+                              onClick={() => setRow(p.id, { fundingMode: key })}
+                              style={{
+                                border: '1px solid',
+                                borderColor: active ? 'var(--brand)' : 'var(--border)',
+                                background: active ? 'var(--brand-tint)' : 'var(--surface)',
+                                color: active ? 'var(--brand)' : 'var(--ink-2)',
+                                fontSize: 11.5, fontWeight: 700, padding: '3px 9px', borderRadius: 999,
+                                cursor: isClosed ? 'default' : 'pointer', opacity: isClosed && !active ? .5 : 1,
+                              }}>
+                              {label}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {fm !== 'off' && (
+                        <div style={{ marginTop: 8, padding: '10px 12px', borderRadius: 'var(--r-md)', background: 'var(--surface)', border: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: 7 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            <div style={{ flex: 1, fontSize: 12.5, fontWeight: 700 }}>
+                              {p.holder} <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--ink-3)' }}>(Holder PAN)</span>
+                            </div>
+                            {prop && (
+                              <input type="number" min="0" step="any" disabled={isClosed}
+                                aria-label={`Holder contribution for ${p.holder}`}
+                                value={r.holderAmount || ''} onChange={e => setRow(p.id, { holderAmount: e.target.value })}
+                                placeholder={fm === 'percent' ? '%' : '₹'}
+                                style={{ width: 88, border: '1px solid var(--border-strong)', borderRadius: 'var(--r-sm)', padding: '5px 8px', fontSize: 12.5, fontWeight: 700, textAlign: 'right', background: 'var(--surface)', color: 'var(--ink)' }} />
+                            )}
+                          </div>
+
+                          {funders.map((fn, idx) => (
+                            <div key={(fn.panId || fn.memberId || idx) + '-' + idx} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                              <div style={{ flex: 1, fontSize: 12.5, fontWeight: 600 }}>{fn.memberName}</div>
+                              {prop && (
+                                <input type="number" min="0" step="any" disabled={isClosed}
+                                  aria-label={`Contribution for ${fn.memberName}`}
+                                  value={fn.amount} onChange={e => setFunderAmount(p.id, idx, e.target.value)}
+                                  placeholder={fm === 'percent' ? '%' : '₹'}
+                                  style={{ width: 88, border: '1px solid var(--border-strong)', borderRadius: 'var(--r-sm)', padding: '5px 8px', fontSize: 12.5, fontWeight: 700, textAlign: 'right', background: 'var(--surface)', color: 'var(--ink)' }} />
+                              )}
+                              {!isClosed && (
+                                <button type="button" aria-label={`Remove ${fn.memberName}`}
+                                  onClick={() => removeFunderFromRow(p.id, idx)}
+                                  style={{ border: 'none', background: 'none', color: 'var(--ink-3)', cursor: 'pointer', fontSize: 15, padding: '0 4px', lineHeight: 1 }}>×</button>
+                              )}
+                            </div>
+                          ))}
+
+                          {!isClosed && (poolMembers.length > 0 || funders.length === 0) && (
+                            <div style={{ paddingTop: 4, borderTop: '1px solid var(--border)' }}>
+                              <input type="text" value={r.funderQuery || ''}
+                                aria-label={`Search funding member for ${p.holder}`}
+                                onChange={e => setRow(p.id, { funderQuery: e.target.value })}
+                                placeholder="+ Add funding member…"
+                                style={{ width: '100%', boxSizing: 'border-box', border: '1px solid var(--border)', borderRadius: 'var(--r-sm)', padding: '6px 9px', fontSize: 12, background: 'var(--surface-2)', color: 'var(--ink)', outline: 'none' }} />
+                              {availMembers.length > 0 && (
+                                <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginTop: 6, maxHeight: 88, overflowY: 'auto' }}>
+                                  {availMembers.slice(0, fq ? 12 : 6).map(m => (
+                                    <button key={m.id} type="button" onClick={() => addFunderToRow(p.id, m)}
+                                      style={{
+                                        border: '1px solid var(--border)', background: 'var(--surface-2)', color: 'var(--ink-2)',
+                                        fontSize: 11.5, fontWeight: 600, padding: '3px 9px', borderRadius: 999, cursor: 'pointer',
+                                      }}>
+                                      + {m.name}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          <div style={{ fontSize: 11, color: fm === 'percent' && Math.round(totalWeight) !== 100 ? 'var(--warn)' : 'var(--ink-3)', fontWeight: 600 }}>
+                            {fm === 'equal'
+                              ? `Equal pool split across ${1 + funders.length} member${1 + funders.length === 1 ? '' : 's'}`
+                              : fm === 'percent'
+                                ? `Total: ${Math.round(totalWeight)}% (must equal 100%)`
+                                : `Total entered: ${f(totalWeight)}`}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+                </>
                 );
               })()}
             </div>
@@ -1956,7 +2155,16 @@ function IpoApplicantsGrid({ ipoId, session, gridPromise }) {
                       <div style={{ fontSize: 13, fontWeight: 700 }}>{r.holder}</div>
                       <div style={{ fontSize: 11, color: 'var(--ink-3)' }}>{r.member_name}{r.pan_masked ? ' · ' + r.pan_masked : ''}</div>
                     </td>
-                    <td style={{ padding: '11px 16px' }}><Badge tone={catMeta.tone}>{catMeta.label}</Badge></td>
+                    <td style={{ padding: '11px 16px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <Badge tone={catMeta.tone}>{catMeta.label}</Badge>
+                        {r.funding_mode && (
+                          <Badge tone="brand" icon="groups" style={{ fontSize: 10 }}>
+                            Group funded{r.funding_count > 1 ? ` · ${r.funding_count}` : ''}
+                          </Badge>
+                        )}
+                      </div>
+                    </td>
                   </tr>
                 );
               })}

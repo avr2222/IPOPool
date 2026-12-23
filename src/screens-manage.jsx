@@ -2270,10 +2270,10 @@ function AdminPanel() {
           lots:     ['Lots applied',  (a, b) => (b.lots || 1) - (a.lots || 1) || byName(a, b)],
         };
         const curStatus = a => changes[a.id]?.status ?? a.status;
-        const ALLOT_FILTERS = [['all', 'All'], ['pending', '— Pending'], ['allotted', '✓ Got'], ['not_allotted', '✗ Not got']];
+        const ALLOT_FILTERS = [['all', 'All'], ['pending', '— Pending'], ['allotted', '✓ Got'], ['not_allotted', '✗ Not got'], ['funded', 'Group funded']];
         const aq = allotQuery.trim().toLowerCase();
         const shownAllots = vAllots
-          .filter(a => allotFilter === 'all' || curStatus(a) === allotFilter)
+          .filter(a => allotFilter === 'all' ? true : (allotFilter === 'funded' ? !!(D.fundingFor(a.appId).mode) : curStatus(a) === allotFilter))
           .filter(a => { if (!aq) return true; const r = rowInfo(a); return (r.holder + ' ' + r.member + ' ' + r.pan).toLowerCase().includes(aq); })
           .sort((ALLOT_SORTS[allotSort] || ALLOT_SORTS.name)[1]);
         // Typed-in results are only in memory until Save — don't drop them on a stray tap.
@@ -2564,6 +2564,16 @@ function AdminPanel() {
                             <td style={{ padding: '10px 8px 10px 16px' }}>
                               <div style={{ fontSize: 13, fontWeight: 700 }}>{panObj?.holder || '—'}</div>
                               <div style={{ fontSize: 11.5, color: 'var(--ink-3)' }}>{mem?.name}{panObj?.pan ? ' · ' + panObj.pan : ''}</div>
+                              {(() => {
+                                const fs = window.fmtFundingSummary && window.fmtFundingSummary(a.appId);
+                                if (!fs) return null;
+                                return (
+                                  <div style={{ marginTop: 4, display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                                    <Badge tone="brand" icon="groups" style={{ fontSize: 9.5, padding: '1px 6px' }}>{fs.modeLabel}</Badge>
+                                    <span style={{ fontSize: 11, color: 'var(--ink-2)', fontWeight: 600 }}>{fs.text}</span>
+                                  </div>
+                                );
+                              })()}
                             </td>
                             <td style={{ padding: '10px 8px' }}>
                               {(() => {
@@ -2697,6 +2707,16 @@ function AdminPanel() {
                             <div style={{ minWidth: 0 }}>
                               <div style={{ fontSize: 14, fontWeight: 700 }}>{panObj?.holder || '—'}</div>
                               <div style={{ fontSize: 11.5, color: 'var(--ink-3)' }}>{mem?.name}{panObj?.pan ? ' · ' + panObj.pan : ''}</div>
+                              {(() => {
+                                const fs = window.fmtFundingSummary && window.fmtFundingSummary(a.appId);
+                                if (!fs) return null;
+                                return (
+                                  <div style={{ marginTop: 4, display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                                    <Badge tone="brand" icon="groups" style={{ fontSize: 9.5, padding: '1px 6px' }}>{fs.modeLabel}</Badge>
+                                    <span style={{ fontSize: 11, color: 'var(--ink-2)', fontWeight: 600 }}>{fs.text}</span>
+                                  </div>
+                                );
+                              })()}
                             </div>
                             <div style={{ display: 'inline-flex', gap: 4, alignItems: 'center', flexShrink: 0 }}>
                               <IconButton name="groups" size={26}

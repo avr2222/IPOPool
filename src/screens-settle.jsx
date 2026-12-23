@@ -295,6 +295,9 @@ function SettlementLedger({ navigate, id }) {
   );
 
   const ipo = D.ipo(pool.ipo);
+  const combo = D.comboFor ? D.comboFor(selIpo) : null;
+  const comboPeers = combo ? (combo.ipoIds || []).map(pid => D.ipo(pid)).filter(Boolean) : [];
+  const comboCatSet = new Set(combo && Array.isArray(combo.categories) ? combo.categories : []);
 
   // Net profit per category — uses the rates captured on the pool at finalize
   // time (falling back to local settings for legacy pools) via the shared
@@ -310,8 +313,11 @@ function SettlementLedger({ navigate, id }) {
   const catSummaries = categories.map(cat => {
     const ca = ipoAllots.filter(a => a.category === cat);
     const cr = window.ratesForCategory(selIpo, cat);
-    const m  = window.PoolMath.category(ca, cr.stcg, cr.brok, cr.bonus);
-    return { cat, net: m.net, bonusTotal: m.bonusTotal, perPan: m.perPan, total: m.total };
+    const inComboCat = comboCatSet.has(cat) && window.comboCategorySummary;
+    const effBrok = (inComboCat && !ca.some(a => a.status === 'allotted')) ? 0 : cr.brok;
+    const m  = window.PoolMath.category(ca, cr.stcg, effBrok, cr.bonus);
+    const cs = inComboCat ? window.comboCategorySummary(combo, cat) : null;
+    return { cat, net: m.net, bonusTotal: m.bonusTotal, perPan: cs ? cs.perApp : m.perPan, total: m.total };
   });
   const totalNet   = catSummaries.reduce((s, d) => s + d.net, 0);
   const totalBonus = catSummaries.reduce((s, d) => s + d.bonusTotal, 0);
@@ -409,26 +415,34 @@ function SettlementLedger({ navigate, id }) {
     // available from their gross receipt. Using (gross − net) would double
     // count it as a cost AND as part of owed, throwing off every transfer.
     let grossTotal = 0, costTotal = 0;
+    const ipoCombo = D.comboFor ? D.comboFor(ipoId) : null;
+    const ipoComboCats = new Set(ipoCombo && Array.isArray(ipoCombo.categories) ? ipoCombo.categories : []);
     cats.forEach(cat => {
+      const ca = allots.filter(a => a.category === cat);
       const cr = window.ratesForCategory(ipoId, cat);
-      const m = window.PoolMath.category(allots.filter(a => a.category === cat), cr.stcg, cr.brok, cr.bonus);
-      grossTotal += m.gross; costTotal += (m.stcgAmt + cr.brok);
+      const effBrok = (ipoComboCats.has(cat) && !ca.some(a => a.status === 'allotted')) ? 0 : cr.brok;
+      const m = window.PoolMath.category(ca, cr.stcg, effBrok, cr.bonus);
+      grossTotal += m.gross; costTotal += (m.stcgAmt + effBrok);
     });
 
     const ids = new Set([...Object.keys(memberOwed), ...Object.keys(memberReceived)]);
     const out = {};
     ids.forEach(id => {
       const received  = memberReceived[id] || 0;
-      // received/grossTotal is a valid proportional share whether both are
-      // negative (a loss category) or both positive -- only an exact ₹0
-      // grossTotal (nothing to attribute against) skips cost-sharing.
       const costShare = grossTotal !== 0 ? costTotal * (received / grossTotal) : 0;
       out[id] = Math.round((received - costShare) - (memberOwed[id] || 0));
     });
     return out;
   };
-  const netPositions = useMemo(() => computeNetPositionsForIpo(selIpo),
-    [rows, ipoAllots, categories, stcgRate, brokerageAmt, bonusRate, selIpo]);
+  const netPositions = useMemo(() => {
+    if (!combo || !(combo.ipoIds || []).length) return computeNetPositionsForIpo(selIpo);
+    const merged = {};
+    (combo.ipoIds || []).forEach(pid => {
+      const pos = computeNetPositionsForIpo(pid);
+      Object.keys(pos).forEach(mid => { merged[mid] = (merged[mid] || 0) + pos[mid]; });
+    });
+    return merged;
+  }, [rows, ipoAllots, categories, stcgRate, brokerageAmt, bonusRate, selIpo, combo]);
 
   // ── Minimal-transfer plan: greedy debt minimization over a set of net
   // positions. Matches the largest payer against the largest receiver
@@ -858,6 +872,19 @@ function SettlementLedger({ navigate, id }) {
 
       {!combineMode && (
       <>
+      {combo && (
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '11px 16px', background: 'var(--brand-tint)', borderRadius: 'var(--r-md)', border: '1px solid var(--brand)', flexWrap: 'wrap' }}>
+          <div style={{ fontSize: 12.5, color: 'var(--ink-2)', lineHeight: 1.5 }}>
+            <strong style={{ color: 'var(--brand)' }}>Linked combo pool{combo.name ? ` · ${combo.name}` : ''}:</strong>{' '}
+            The Minimal Transfer Plan below balances payouts across <strong>{comboPeers.map(x => x.short).join(' + ')}</strong> so winners settle all linked applicants together.
+          </div>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {comboPeers.filter(x => x.id !== selIpo && D.pools.some(p => p.ipo === x.id)).map(x => (
+              <Button key={x.id} variant="ghost" size="sm" onClick={() => setSelIpo(x.id)}>Open {x.short} ›</Button>
+            ))}
+          </div>
+        </div>
+      )}
       {/* Settled completion banner */}
       {isSettled && rows.length > 0 && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '13px 20px', background: 'var(--profit-soft)', borderRadius: 'var(--r-lg)', border: '1px solid var(--profit)' }}>
@@ -1144,9 +1171,10 @@ function SettlementLedger({ navigate, id }) {
 
       {/* ── Minimal Transfer Plan ── */}
       <TransferPlanCard D={D} f={f} transferPlan={transferPlan} netPositions={netPositions}
-        ipoName={ipo?.name} fileSlug={ipo?.short || selIpo}
+        ipoName={combo ? `${comboPeers.map(x => x.short).join(' + ')} (Combo)` : ipo?.name}
+        fileSlug={combo ? comboPeers.map(x => x.short).join('-').toLowerCase() : (ipo?.short || selIpo)}
         title={rows.length === 0 ? 'Estimated transfer plan' : 'Minimal transfer plan'}
-        subtitle="Fewest transfers to settle all balances"
+        subtitle={combo ? `Fewest transfers across ${comboPeers.map(x => x.short).join(' + ')}` : 'Fewest transfers to settle all balances'}
         estimate={rows.length === 0}
         naiveCount={rows.length > 0
           ? rows.filter(r => r.amount !== 0).length

@@ -283,6 +283,190 @@ function MemberIpoModal({ ipoId, memberId, category: initialCat, ledgerAmount, l
   );
 }
 
+function LinkComboModal({ D, currentIpoId, initialCombo, onClose, onSaved }) {
+  const f = (n, o) => D.fmtINR(n, o);
+  const candidateIpos = (D.ipos || []).filter(ip => D.allotsOfIpo(ip.id).length > 0);
+  const [selectedIds, setSelectedIds] = useState(() => (
+    initialCombo && Array.isArray(initialCombo.ipoIds)
+      ? initialCombo.ipoIds.slice()
+      : (currentIpoId ? [currentIpoId] : [])
+  ));
+  const [cats, setCats] = useState(() => (
+    initialCombo && Array.isArray(initialCombo.categories) && initialCombo.categories.length
+      ? initialCombo.categories.slice()
+      : ['bHNI']
+  ));
+  const [name, setName] = useState(initialCombo ? (initialCombo.name || '') : '');
+  const [query, setQuery] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState('');
+
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape' && !saving) onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose, saving]);
+
+  const toggleIpo = (id) => {
+    setSelectedIds(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
+  };
+  const toggleCat = (c) => {
+    setCats(prev => prev.includes(c) ? prev.filter(x => x !== c) : [...prev, c]);
+  };
+
+  const q = query.trim().toLowerCase();
+  const shownIpos = candidateIpos.filter(ip =>
+    selectedIds.includes(ip.id) || !q || (String(ip.name || '') + ' ' + String(ip.short || '')).toLowerCase().includes(q)
+  );
+
+  const previewSummary = selectedIds.length >= 2 && cats.length > 0 && window.comboCategorySummary
+    ? cats.map(c => ({ cat: c, ...window.comboCategorySummary({ ipoIds: selectedIds, categories: cats }, c) })).filter(x => x.totalApps > 0)
+    : [];
+
+  const save = async () => {
+    if (selectedIds.length < 2) { setErr('Select at least 2 IPOs to combine.'); return; }
+    if (!cats.length) { setErr('Select at least one category (e.g. bHNI).'); return; }
+    setSaving(true); setErr('');
+    try {
+      await D.mutations.saveComboPool({ id: initialCombo ? initialCombo.id : null, name: name.trim(), ipoIds: selectedIds, categories: cats });
+      if (onSaved) onSaved();
+      onClose();
+    } catch (e) {
+      setErr((e && e.message) || 'Could not save linked combo pool.');
+    }
+    setSaving(false);
+  };
+
+  const unlink = async () => {
+    if (!initialCombo) return;
+    setSaving(true); setErr('');
+    try {
+      await D.mutations.deleteComboPool(initialCombo.id);
+      if (onSaved) onSaved();
+      onClose();
+    } catch (e) {
+      setErr((e && e.message) || 'Could not unlink combo.');
+    }
+    setSaving(false);
+  };
+
+  return (
+    <div className="modal-overlay" onClick={e => { if (e.target === e.currentTarget && !saving) onClose(); }}
+      style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.48)', zIndex: 75, display: 'grid', placeItems: 'center', padding: 16 }}>
+      <div className="modal-card" style={{ background: 'var(--surface)', borderRadius: 'var(--r-lg)', width: '100%', maxWidth: 540, maxHeight: 'calc(100dvh - 32px)', display: 'flex', flexDirection: 'column', boxShadow: 'var(--sh-pop)', overflow: 'hidden', animation: 'popIn .22s cubic-bezier(.2,.7,.3,1)' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '16px 20px', borderBottom: '1px solid var(--border)', flexShrink: 0 }}>
+          <div>
+            <div style={{ fontSize: 16, fontWeight: 800 }}>Link IPOs into combo pool</div>
+            <div style={{ fontSize: 12, color: 'var(--ink-3)', marginTop: 2 }}>
+              Combine overlapping IPOs (e.g. Day 1 + Day 2 bHNI) so profits &amp; losses share across all applications.
+            </div>
+          </div>
+          <IconButton name="x" size={32} onClick={() => !saving && onClose()} />
+        </div>
+
+        <div style={{ padding: '16px 20px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 14, minHeight: 0 }}>
+          <div>
+            <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--ink-2)', marginBottom: 6 }}>Categories to combine</div>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              {['bHNI', 'sHNI', 'Retail', 'SME'].map(c => {
+                const active = cats.includes(c);
+                return (
+                  <button key={c} type="button" onClick={() => toggleCat(c)}
+                    style={{
+                      border: '1px solid', borderColor: active ? 'var(--brand)' : 'var(--border)',
+                      background: active ? 'var(--brand-tint)' : 'var(--surface)',
+                      color: active ? 'var(--brand)' : 'var(--ink-2)',
+                      fontSize: 12.5, fontWeight: 700, padding: '5px 12px', borderRadius: 999, cursor: 'pointer',
+                    }}>
+                    {c}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+              <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--ink-2)' }}>IPOs in combo ({selectedIds.length} selected)</span>
+              <input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search IPO…" aria-label="Search IPOs for combo"
+                style={{ width: 165, padding: '5px 9px', borderRadius: 'var(--r-sm)', border: '1px solid var(--border-strong)', background: 'var(--surface)', color: 'var(--ink)', fontSize: 12, outline: 'none' }} />
+            </div>
+            <div style={{ border: '1px solid var(--border)', borderRadius: 'var(--r-md)', maxHeight: 220, overflowY: 'auto' }}>
+              {shownIpos.map((ip, i) => {
+                const allots = D.allotsOfIpo(ip.id);
+                const checked = selectedIds.includes(ip.id);
+                const catCounts = ['bHNI', 'sHNI', 'Retail', 'SME']
+                  .map(c => [c, allots.filter(a => a.category === c).length])
+                  .filter(([, cnt]) => cnt > 0);
+                const existing = D.comboFor && D.comboFor(ip.id);
+                const otherCombo = existing && (!initialCombo || existing.id !== initialCombo.id);
+                return (
+                  <label key={ip.id} style={{
+                    display: 'flex', alignItems: 'center', gap: 10, padding: '10px 12px', cursor: 'pointer',
+                    borderTop: i === 0 ? 'none' : '1px solid var(--border)',
+                    background: checked ? 'var(--brand-tint)' : 'transparent',
+                  }}>
+                    <input type="checkbox" checked={checked} onChange={() => toggleIpo(ip.id)}
+                      style={{ width: 16, height: 16, accentColor: 'var(--brand)', flexShrink: 0 }} />
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontSize: 13, fontWeight: 700 }}>
+                        {ip.name} <span style={{ fontSize: 11, color: 'var(--ink-3)', fontWeight: 600 }}>({ip.type})</span>
+                        {otherCombo && <span style={{ marginLeft: 6, fontSize: 10.5, color: 'var(--warn)', fontWeight: 700 }}>in another combo</span>}
+                      </div>
+                      <div style={{ fontSize: 11, color: 'var(--ink-3)', marginTop: 2 }}>
+                        {catCounts.map(([c, cnt]) => `${c}: ${cnt}`).join(' · ')}
+                      </div>
+                    </div>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+
+          <div>
+            <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--ink-2)', marginBottom: 4 }}>Label (optional)</div>
+            <input value={name} onChange={e => setName(e.target.value)}
+              placeholder={selectedIds.map(id => D.ipo(id)?.short).filter(Boolean).join(' + ') || 'e.g. Week-3 bHNI cluster'}
+              style={{ width: '100%', boxSizing: 'border-box', padding: '7px 10px', borderRadius: 'var(--r-sm)', border: '1px solid var(--border-strong)', background: 'var(--surface)', color: 'var(--ink)', fontSize: 12.5, outline: 'none' }} />
+          </div>
+
+          {previewSummary.length > 0 && (
+            <div style={{ padding: '10px 12px', borderRadius: 'var(--r-md)', background: 'var(--surface-2)', border: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: 5 }}>
+              <div style={{ fontSize: 11, fontWeight: 800, color: 'var(--ink-3)', textTransform: 'uppercase', letterSpacing: '.04em' }}>Combined split preview</div>
+              {previewSummary.map(s => (
+                <div key={s.category} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12.5, fontWeight: 700 }}>
+                  <span>{s.category}: {s.totalAllotted}/{s.totalApps} allotted</span>
+                  <span className="num" style={{ color: s.totalNet >= 0 ? 'var(--profit)' : 'var(--loss)' }}>
+                    {f(s.totalNet)} ÷ {s.totalApps} = {f(s.perApp)}/app
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {err && <div style={{ color: 'var(--loss)', fontSize: 12.5, fontWeight: 600 }}>{err}</div>}
+        </div>
+
+        <div style={{ padding: '12px 20px', borderTop: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+          <div>
+            {initialCombo && (
+              <Button variant="ghost" size="sm" disabled={saving} onClick={unlink} style={{ color: 'var(--loss)' }}>
+                Unlink combo
+              </Button>
+            )}
+          </div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <Button variant="ghost" disabled={saving} onClick={onClose}>Cancel</Button>
+            <Button variant="primary" disabled={saving} onClick={save}>
+              {saving ? 'Saving…' : 'Save combo pool'}
+            </Button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function ProfitPooling({ navigate, id }) {
   const D = window.DB;
   const f = (n, o) => D.fmtINR(n, o);
@@ -297,6 +481,7 @@ function ProfitPooling({ navigate, id }) {
   const [finalizing, setFinalizing] = useState(false);
   const [finalErr,   setFinalErr]   = useState('');
   const [confirmFinal, setConfirmFinal] = useState(false);
+  const [linkModalOpen, setLinkModalOpen] = useState(false);
   const [inspectMember, setInspectMember] = useState(null);
   const [copiedSummary, setCopiedSummary] = useState(false);
   const [pngStatus, setPngStatus] = useState(''); // '' | 'copied' | 'downloaded'
@@ -327,6 +512,9 @@ function ProfitPooling({ navigate, id }) {
 
   const ipo        = D.ipo(sel);
   const pool       = D.pools.find(p => p.ipo === sel);
+  const combo      = D.comboFor ? D.comboFor(sel) : null;
+  const comboPeers = combo ? (combo.ipoIds || []).map(pid => D.ipo(pid)).filter(Boolean) : [];
+  const comboCatSet = new Set(combo && Array.isArray(combo.categories) ? combo.categories : []);
   const ipoAllots  = D.allotsOfIpo(sel);
   const me         = D.members.find(m => m.you);
 
@@ -342,13 +530,16 @@ function ProfitPooling({ navigate, id }) {
   const CAT_ORDER  = ['SME', 'Retail', 'sHNI', 'bHNI'];
   const categories = CAT_ORDER.filter(c => ipoAllots.some(a => a.category === c));
 
-  // Per-category summary math. Member shares and bonuses are populated right
-  // below from buildFinalizePayload so the preview matches Finalize to the rupee.
+  // Per-category summary math. Combo categories pull combined net & per-app
+  // share across all linked IPOs so Day 1 + Day 2 match to the rupee.
   const catData = categories.map(cat => {
     const catAllots = ipoAllots.filter(a => a.category === cat);
     const cr = window.ratesForCategory(sel, cat);
-    const math = window.PoolMath.category(catAllots, cr.stcg, cr.brok, cr.bonus);
-    return { cat, catAllots, ...math, brok: cr.brok, bonusRate: cr.bonus, memberShares: {}, memberBonuses: {} };
+    const isComboCat = !!(combo && comboCatSet.has(cat) && window.comboCategorySummary);
+    const comboSummary = isComboCat ? window.comboCategorySummary(combo, cat) : null;
+    const effBrok = (isComboCat && !catAllots.some(a => a.status === 'allotted')) ? 0 : cr.brok;
+    const math = window.PoolMath.category(catAllots, cr.stcg, effBrok, cr.bonus);
+    return { cat, catAllots, ...math, brok: effBrok, bonusRate: cr.bonus, comboSummary, memberShares: {}, memberBonuses: {} };
   });
 
   // Your combined share across ALL categories (pool share + personal bonus)
@@ -407,12 +598,17 @@ function ProfitPooling({ navigate, id }) {
   // together they are the IPO's whole realised profit (matches groupNetProfit).
   const totalPans     = ipoAllots.length;
   const totalAllotted = ipoAllots.filter(a => a.status === 'allotted').length;
+  const totalComboAllotted = combo
+    ? (combo.ipoIds || []).reduce((s, pid) => s + D.allotsOfIpo(pid).filter(a => a.status === 'allotted' && comboCatSet.has(a.category)).length, 0)
+    : 0;
+  const anyAllotted = totalAllotted > 0 || totalComboAllotted > 0;
   const totalNet      = catData.reduce((s, d) => s + d.net, 0);
   const totalBonus    = catData.reduce((s, d) => s + d.bonusTotal, 0);
 
   const buildWhatsappSummary = () => {
     const labelOf = c => (isSME && c === 'Retail') ? 'Individual' : (CAT_META[c]?.label || c);
     const lines = [`*${ipo.name}* (${ipo.type} IPO)`];
+    if (combo) lines.push(`Combo: ${comboPeers.map(x => x.short).join(' + ')} (${(combo.categories || []).join(', ')})`);
 
     const allottedRows = ipoAllots.filter(a => a.status === 'allotted');
     if (ipo.bandHigh > 0) {
@@ -427,7 +623,7 @@ function ProfitPooling({ navigate, id }) {
         : `Issue: ₹${ipo.bandHigh}`);
     }
 
-    if (totalAllotted === 0) {
+    if (!anyAllotted) {
       lines.push(`Allotted: 0/${totalPans} PANs — better luck next IPO! 🤞`);
       return lines.join('\n');
     }
@@ -437,10 +633,11 @@ function ProfitPooling({ navigate, id }) {
       return `${p?.holder || 'Allottee'} (${labelOf(a.category)})`;
     });
     const shownWinners = winners.slice(0, 6).join(', ') + (winners.length > 6 ? ` +${winners.length - 6} more` : '');
-    lines.push(`Allotted (${totalAllotted}/${totalPans}): ${shownWinners}`);
+    if (winners.length > 0) lines.push(`Allotted (${totalAllotted}/${totalPans}): ${shownWinners}`);
+    else if (combo) lines.push(`Combo allotted (${totalComboAllotted} across ${comboPeers.map(x => x.short).join(' + ')})`);
 
     const wholeProfit = totalNet + totalBonus;
-    if (wholeProfit === 0) {
+    if (wholeProfit === 0 && (!combo || !catData.some(d => d.comboSummary && d.comboSummary.totalNet !== 0))) {
       lines.push('Net profit: ₹0 (sold at cost — no payouts)');
       return lines.join('\n');
     }
@@ -449,11 +646,15 @@ function ProfitPooling({ navigate, id }) {
     const taxBrokTotal = catData.reduce((s, d) => s + (d.stcgAmt || 0) + (d.brok || 0), 0);
 
     const catHeaders = isSME ? ['Cat', 'Allot', 'Gross', 'Net'] : ['Cat', 'Allot', '/PAN', 'Net'];
-    const catRows = catData.filter(d => d.total > 0).map(d => (
-      isSME
+    const catRows = catData.filter(d => d.total > 0).map(d => {
+      if (d.comboSummary) {
+        const cs = d.comboSummary;
+        return [labelOf(d.cat) + '*', `${d.allotted}/${d.total}`, f(cs.perApp), f(cs.totalNet)];
+      }
+      return isSME
         ? [labelOf(d.cat), `${d.allotted}/${d.total}`, f(d.gross || 0), f(d.net)]
-        : [labelOf(d.cat), `${d.allotted}/${d.total}`, f(d.perPan), f(d.net)]
-    ));
+        : [labelOf(d.cat), `${d.allotted}/${d.total}`, f(d.perPan), f(d.net)];
+    });
     catRows.push('---');
     catRows.push(['Gross', '', '', f(grossTotal)]);
     if (taxBrokTotal > 0) catRows.push(['Tax&brok', '', '', '-' + f(taxBrokTotal)]);
@@ -524,13 +725,22 @@ function ProfitPooling({ navigate, id }) {
     kpis.push({ label: 'PANs allotted', value: `${totalAllotted}/${totalPans}`, tone: 'brand' });
 
     const sections = [];
-    if (totalAllotted > 0) {
+    if (anyAllotted) {
       const catHeaders = isSME ? ['Category', 'Allotted', 'Gross', 'Net Profit'] : ['Category', 'Allotted', 'Share / PAN', 'Net Profit'];
-      const catRows = catData.filter(d => d.total > 0).map(d => (
-        isSME
+      const catRows = catData.filter(d => d.total > 0).map(d => {
+        if (d.comboSummary) {
+          const cs = d.comboSummary;
+          return [
+            labelOf(d.cat) + ' Combo',
+            `${cs.totalAllotted}/${cs.totalApps}`,
+            { text: f(cs.perApp) + '/app', bold: cs.perApp !== 0 },
+            { text: f(cs.totalNet), tone: cs.totalNet > 0 ? 'profit' : cs.totalNet < 0 ? 'loss' : 'muted', bold: true },
+          ];
+        }
+        return isSME
           ? [labelOf(d.cat), `${d.allotted}/${d.total}`, f(d.gross || 0), { text: f(d.net), tone: d.net > 0 ? 'profit' : d.net < 0 ? 'loss' : 'muted', bold: true }]
-          : [labelOf(d.cat), `${d.allotted}/${d.total}`, { text: f(d.perPan), bold: d.perPan !== 0 }, { text: f(d.net), tone: d.net > 0 ? 'profit' : d.net < 0 ? 'loss' : 'muted', bold: true }]
-      ));
+          : [labelOf(d.cat), `${d.allotted}/${d.total}`, { text: f(d.perPan), bold: d.perPan !== 0 }, { text: f(d.net), tone: d.net > 0 ? 'profit' : d.net < 0 ? 'loss' : 'muted', bold: true }];
+      });
       const catFoot = [['Gross gain', '', '', f(grossTotal)]];
       if (taxBrokTotal > 0) catFoot.push(['Tax & brokerage', '', '', { text: '-' + f(taxBrokTotal), tone: 'loss' }]);
       if (totalBonus > 0) catFoot.push(['Allottee bonus', `${totalAllotted} PANs`, '', { text: f(totalBonus), tone: 'warn' }]);
@@ -620,11 +830,15 @@ function ProfitPooling({ navigate, id }) {
   const finalizePayouts = async () => {
     setFinalizing(true); setFinalErr('');
     try {
+      if (combo && D.mutations.finalizeComboPayouts) {
+        if (!anyAllotted) {
+          setFinalErr('Nothing to distribute yet — mark the allotment results first.'); setFinalizing(false); return;
+        }
+        await D.mutations.finalizeComboPayouts(combo.id);
+        navigate('settlement', { id: sel });
+        return;
+      }
       const payload = window.buildFinalizePayload(sel);
-      // No payable rows AND nothing allotted → results aren't in yet, block.
-      // No payable rows but shares WERE allotted → the IPO simply made no
-      // profit (sold at cost); finalizing with an empty payload is allowed and
-      // marks the pool settled so it leaves the active list.
       if (payload.rows.length === 0 && totalAllotted === 0) {
         setFinalErr('Nothing to distribute yet — mark the allotment results first.'); setFinalizing(false); return;
       }
@@ -678,7 +892,28 @@ function ProfitPooling({ navigate, id }) {
             {effectiveShow ? 'Hide settled' : `Show settled (${settledPools.length})`}
           </Button>
         )}
+        <Button variant={combo ? 'soft' : 'ghost'} size="sm" icon="pool" style={{ flexShrink: 0 }}
+          onClick={() => setLinkModalOpen(true)}>
+          {combo ? `Combo (${comboPeers.length})` : 'Link IPOs'}
+        </Button>
       </div>
+
+      {/* Linked combo pool banner */}
+      {combo && (
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '11px 16px', background: 'var(--brand-tint)', borderRadius: 'var(--r-md)', border: '1px solid var(--brand)', flexWrap: 'wrap' }}>
+          <div style={{ fontSize: 12.5, color: 'var(--ink-2)', lineHeight: 1.5 }}>
+            <strong style={{ color: 'var(--brand)' }}>Linked combo pool{combo.name ? ` · ${combo.name}` : ''}:</strong>{' '}
+            Combining {(combo.categories || []).join(', ')} across{' '}
+            <strong>{comboPeers.map(x => x.short).join(' + ')}</strong> so profits/losses split equally per application across all linked IPOs.
+          </div>
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+            {comboPeers.filter(x => x.id !== sel).map(x => (
+              <Button key={x.id} variant="ghost" size="sm" onClick={() => setSel(x.id)}>Open {x.short} ›</Button>
+            ))}
+            <Button variant="ghost" size="sm" onClick={() => setLinkModalOpen(true)}>Edit link</Button>
+          </div>
+        </div>
+      )}
 
       {/* Settled banner */}
       {pool?.status === 'Settled' && (
@@ -708,7 +943,7 @@ function ProfitPooling({ navigate, id }) {
         return (
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '10px 16px', background: 'var(--surface)', borderRadius: 'var(--r-md)', border: '1px solid var(--border)', flexWrap: 'wrap' }}>
             <div style={{ fontSize: 12.5, color: 'var(--ink-2)', fontWeight: 600 }}>
-              {totalAllotted === 0
+              {!anyAllotted
                 ? 'No allotments recorded for this IPO.'
                 : hasLedgerRows
                   ? 'Settlement ledger generated for this IPO.'
@@ -722,10 +957,10 @@ function ProfitPooling({ navigate, id }) {
                 {pngStatus === 'copied' ? 'Copied PNG' : pngStatus === 'downloaded' ? 'Saved PNG' : 'Copy image'}
               </Button>
               <IconButton name="download" size={32} tip="Download PNG summary card" onClick={() => shareSummaryPng(true)} />
-              {totalAllotted > 0 && hasLedgerRows && <Button variant="ghost" size="sm" icon="ledger" onClick={() => navigate('settlement', { id: sel })}>View ledger ›</Button>}
-              {totalAllotted > 0 && (
+              {anyAllotted && hasLedgerRows && <Button variant="ghost" size="sm" icon="ledger" onClick={() => navigate('settlement', { id: sel })}>View ledger ›</Button>}
+              {anyAllotted && (
                 <Button variant={noProfit ? 'ghost' : 'primary'} size="sm" icon="check" onClick={() => setConfirmFinal(true)}>
-                  {noProfit ? 'Mark settled ›' : hasLedgerRows ? 'Re-finalize ›' : 'Finalize payouts ›'}
+                  {noProfit ? 'Mark settled ›' : hasLedgerRows ? (combo ? 'Re-finalize combo ›' : 'Re-finalize ›') : (combo ? 'Finalize combo ›' : 'Finalize payouts ›')}
                 </Button>
               )}
             </div>
@@ -817,28 +1052,31 @@ function ProfitPooling({ navigate, id }) {
         // money to show -- not just an empty "no allotments" category. A
         // real LOSS (net < 0) counts too: it must still show its breakdown
         // and split, not be mistaken for "no allotments in this category".
-        const hasProfit = d.net !== 0 || d.bonusTotal > 0;
+        const cs = d.comboSummary;
+        const hasProfit = cs ? (cs.totalNet !== 0 || cs.totalBonus > 0) : (d.net !== 0 || d.bonusTotal > 0);
+        const effPerPan = cs ? cs.perApp : d.perPan;
         return (
           <Card key={d.cat} pad={0} style={{ borderColor: hasProfit ? 'var(--border)' : 'var(--border)', overflow: 'hidden' }}>
             {/* Category header */}
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '14px 20px', borderBottom: '1px solid var(--border)', background: hasProfit ? 'var(--surface-2)' : 'var(--surface)' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
                 <Badge tone={meta.tone} style={{ fontSize: 13, padding: '4px 12px', fontWeight: 800 }}>{meta.label}</Badge>
+                {cs && <Badge tone="brand" icon="pool" style={{ fontSize: 10.5 }}>Combo ({cs.totalApps} apps)</Badge>}
                 <span style={{ fontSize: 13, color: 'var(--ink-3)' }}>{meta.desc}</span>
               </div>
               <div style={{ display: 'flex', gap: 18 }}>
                 <div style={{ textAlign: 'right' }}>
                   <div style={{ fontSize: 10.5, color: 'var(--ink-3)', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.04em' }}>PANs applied</div>
-                  <div className="num" style={{ fontSize: 18, fontWeight: 800 }}>{d.total}</div>
+                  <div className="num" style={{ fontSize: 18, fontWeight: 800 }}>{d.total}{cs ? <span style={{ fontSize: 11, color: 'var(--ink-3)', fontWeight: 600 }}> / {cs.totalApps}</span> : ''}</div>
                 </div>
                 <div style={{ textAlign: 'right' }}>
                   <div style={{ fontSize: 10.5, color: 'var(--ink-3)', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.04em' }}>Allotted</div>
-                  <div className="num" style={{ fontSize: 18, fontWeight: 800, color: d.allotted > 0 ? 'var(--profit)' : 'var(--ink-3)' }}>{d.allotted}</div>
+                  <div className="num" style={{ fontSize: 18, fontWeight: 800, color: (cs ? cs.totalAllotted : d.allotted) > 0 ? 'var(--profit)' : 'var(--ink-3)' }}>{d.allotted}{cs ? <span style={{ fontSize: 11, color: 'var(--ink-3)', fontWeight: 600 }}> / {cs.totalAllotted}</span> : ''}</div>
                 </div>
                 {hasProfit && !isSME && (
                   <div style={{ textAlign: 'right' }}>
-                    <div style={{ fontSize: 10.5, color: 'var(--ink-3)', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.04em' }}>Per PAN</div>
-                    <div className="num" style={{ fontSize: 18, fontWeight: 800, color: meta.textColor }}>{f(d.perPan)}</div>
+                    <div style={{ fontSize: 10.5, color: 'var(--ink-3)', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.04em' }}>{cs ? 'Per app (Combo)' : 'Per PAN'}</div>
+                    <div className="num" style={{ fontSize: 18, fontWeight: 800, color: meta.textColor }}>{f(effPerPan)}</div>
                   </div>
                 )}
                 {hasProfit && isSME && (
@@ -886,7 +1124,17 @@ function ProfitPooling({ navigate, id }) {
                     ))}
                   </div>
                   <div style={{ marginTop: 10, padding: '10px 14px', background: 'var(--brand-tint)', borderRadius: 'var(--r-md)', display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
-                    {isSME ? (
+                    {cs ? (
+                      <>
+                        <div>
+                          <div style={{ fontSize: 12, color: 'var(--ink-2)', fontWeight: 600 }}>Combo {f(cs.totalNet)} ÷ {cs.totalApps} apps</div>
+                          <div style={{ fontSize: 11, color: 'var(--ink-3)', marginTop: 2 }}>
+                            {cs.perIpo.map(pi => `${D.ipo(pi.ipoId)?.short || ''}: ${pi.allotted}/${pi.applied} (${f(pi.net, { compact: true })})`).join(' · ')}
+                          </div>
+                        </div>
+                        <div className="num" style={{ fontSize: 22, fontWeight: 800, color: 'var(--brand)' }}>{f(cs.perApp)}<span style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink-3)' }}>/app</span></div>
+                      </>
+                    ) : isSME ? (
                       <>
                         <div>
                           <div style={{ fontSize: 12, color: 'var(--ink-2)', fontWeight: 600 }}>
@@ -982,25 +1230,25 @@ function ProfitPooling({ navigate, id }) {
       {/* Finalize payouts. totalNet !== 0 (not just > 0) so a loss-only pool
           can still be finalized -- a loss is distributed exactly like a
           profit, it just isn't hidden behind a "profit found" gate. */}
-      {totalAllotted > 0 && pool?.status !== 'Settled' && (() => {
-        const noProfit = totalNet === 0 && totalBonus === 0;
+      {anyAllotted && pool?.status !== 'Settled' && (() => {
+        const noProfit = totalNet === 0 && totalBonus === 0 && (!combo || totalComboAllotted === 0);
         return (
         <div style={{ padding: '16px 20px', background: noProfit ? 'var(--surface-2)' : 'var(--brand-tint)', borderRadius: 'var(--r-lg)', border: `1.5px solid ${noProfit ? 'var(--border)' : 'var(--brand)'}`, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
           <div>
-            <div style={{ fontSize: 14, fontWeight: 800 }}>{noProfit ? 'Close out this IPO' : totalNet >= 0 ? 'Ready to distribute' : 'Ready to settle (loss)'}</div>
+            <div style={{ fontSize: 14, fontWeight: 800 }}>{noProfit ? 'Close out this IPO' : combo ? `Ready to distribute combo (${comboPeers.map(x => x.short).join(' + ')})` : (totalNet >= 0 ? 'Ready to distribute' : 'Ready to settle (loss)')}</div>
             <div style={{ fontSize: 12.5, color: 'var(--ink-2)', marginTop: 3 }}>
               {noProfit
                 ? 'No profit to distribute — finalizing records zero payouts and marks the pool settled, so it moves out of the active list.'
                 : isSME
-                ? catData.filter(d => d.net !== 0).map(d => `${d.cat}: ${f(d.net)} ${d.cat === 'bHNI' ? 'by lots' : d.cat === 'sHNI' ? 'capped lots' : 'per head'}`).join(' · ')
-                : catData.filter(d => d.net !== 0).map(d => `${d.cat}: ${f(d.perPan)}/PAN × ${d.total} applicants`).join(' · ')}
+                ? catData.filter(d => d.net !== 0 || (d.comboSummary && d.comboSummary.totalNet !== 0)).map(d => `${d.cat}: ${f(d.comboSummary ? d.comboSummary.totalNet : d.net)} ${d.cat === 'bHNI' ? 'by lots' : d.cat === 'sHNI' ? 'capped lots' : 'per head'}`).join(' · ')
+                : catData.filter(d => d.net !== 0 || (d.comboSummary && d.comboSummary.totalNet !== 0)).map(d => d.comboSummary ? `${d.cat} combo: ${f(d.comboSummary.perApp)}/app × ${d.comboSummary.totalApps} apps` : `${d.cat}: ${f(d.perPan)}/PAN × ${d.total} applicants`).join(' · ')}
             </div>
             {finalErr && <div style={{ fontSize: 12.5, color: 'var(--loss)', marginTop: 4, fontWeight: 600 }}>{finalErr}</div>}
           </div>
           <Button variant={noProfit ? 'ghost' : 'primary'} icon="check"
             onClick={() => setConfirmFinal(true)}
             style={{ flexShrink: 0 }}>
-            {noProfit ? 'Mark settled →' : 'Finalize payouts →'}
+            {noProfit ? 'Mark settled →' : combo ? 'Finalize combo →' : 'Finalize payouts →'}
           </Button>
         </div>
         );
@@ -1016,9 +1264,11 @@ function ProfitPooling({ navigate, id }) {
           <div className="modal-card" style={{ background: 'var(--surface)', borderRadius: 'var(--r-lg)', width: '100%', maxWidth: 400, padding: 24, boxShadow: 'var(--sh-pop)', display: 'flex', flexDirection: 'column', gap: 14, animation: 'popIn .22s cubic-bezier(.2,.7,.3,1)' }}>
             <div style={{ fontSize: 16, fontWeight: 800 }}>{totalNet === 0 && totalBonus === 0 ? 'Mark this IPO settled?' : 'Finalize payouts?'}</div>
             <div style={{ fontSize: 13.5, color: 'var(--ink-2)', lineHeight: 1.6 }}>
-              {totalNet === 0 && totalBonus === 0
-                ? <>This IPO made <strong>no profit</strong> (allotted shares sold at cost), so there are no payouts to record. Finalizing marks the pool settled and moves it out of the active list.</>
-                : <>This will create settlement records for <strong>{uniqueMembers} unique member{uniqueMembers !== 1 ? 's' : ''}</strong> totalling <strong>{f(totalPayout)}</strong>{totalBonus !== 0 ? ` (includes ${f(totalBonus)} bonus)` : ''}. This cannot be easily undone.</>}
+              {combo
+                ? <>This combines <strong>{comboPeers.map(x => x.short).join(' + ')}</strong> ({(combo.categories || []).join(', ')}) and saves settlement records across all {comboPeers.length} linked IPOs.</>
+                : (totalNet === 0 && totalBonus === 0
+                  ? <>This IPO made <strong>no profit</strong> (allotted shares sold at cost), so there are no payouts to record. Finalizing marks the pool settled and moves it out of the active list.</>
+                  : <>This will create settlement records for <strong>{uniqueMembers} unique member{uniqueMembers !== 1 ? 's' : ''}</strong> totalling <strong>{f(totalPayout)}</strong>{totalBonus !== 0 ? ` (includes ${f(totalBonus)} bonus)` : ''}. This cannot be easily undone.</>)}
             </div>
             {finalErr && <div style={{ color: 'var(--loss)', fontSize: 13, fontWeight: 600 }}>{finalErr}</div>}
             <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
@@ -1044,6 +1294,10 @@ function ProfitPooling({ navigate, id }) {
       {inspectMember && (
         <MemberIpoModal ipoId={sel} memberId={inspectMember.memberId} category={inspectMember.category}
           onClose={() => setInspectMember(null)} />
+      )}
+      {linkModalOpen && (
+        <LinkComboModal D={D} currentIpoId={sel} initialCombo={combo}
+          onClose={() => setLinkModalOpen(false)} />
       )}
     </div>
   );

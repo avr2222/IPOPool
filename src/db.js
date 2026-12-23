@@ -32,6 +32,7 @@ var _ipos        = [];
 var _allotments  = [];
 var _pools       = [];
 var _settlements = [];
+var _combos      = [];
 var _currentUid  = null;
 
 // Lookup indexes over the cache above. Screens and the profit math used to
@@ -39,7 +40,7 @@ var _currentUid  = null;
 // for every row — which grows as IPOs x applications and was already doing
 // ~60k comparisons per refresh at 63 IPOs / 1000 applications. Rebuilt by
 // rebuildIndexes() whenever one of the arrays changes.
-var _ipoById = {}, _panById = {}, _memberById = {}, _poolByIpo = {}, _settlementByKey = {}, _allotsByIpo = {}, _allotsByPan = {};
+var _ipoById = {}, _panById = {}, _memberById = {}, _poolByIpo = {}, _comboByIpo = {}, _settlementByKey = {}, _allotsByIpo = {}, _allotsByPan = {};
 // Internal group pooling (migration 022): application_id -> [{member, amount}],
 // and application_id -> 'equal'|'amount'. Populated resiliently in loadDB.
 var _contributorsByApp = {}, _fundingModeByApp = {};
@@ -54,6 +55,10 @@ function rebuildIndexes() {
   _panById = {}; _pans.forEach(function(p){ _panById[p.id] = p; });
   _memberById = {}; _members.forEach(function(m){ _memberById[m.id] = m; });
   _poolByIpo = {}; _pools.forEach(function(p){ _poolByIpo[p.ipo] = p; });
+  _comboByIpo = {};
+  _combos.forEach(function(c) {
+    (c.ipoIds || []).forEach(function(pid){ _comboByIpo[pid] = c; });
+  });
   _settlementByKey = {};
   _settlements.forEach(function(s){ _settlementByKey[s.pool + '|' + s.member + '|' + s.category] = s; });
   _allotsByIpo = {}; _allotsByPan = {};
@@ -935,6 +940,56 @@ function ratesForCategory(ipoId, category) {
   return { stcg: r.stcg, brok: brokerageByCategory(ipoId, r.brok)[category] || 0, bonus: r.bonus };
 }
 
+// Compute combined summary & per-allotment shares for ONE category across all
+// IPOs linked in a Combo Pool (`ipo_combos`). Each IPO computes its own tax,
+// bonus and sell brokerage first (an IPO with 0 allotments in the category pays
+// ₹0 sell brokerage), then the combined net is split equally across every
+// application in that category across all linked IPOs.
+function comboCategorySummary(combo, category) {
+  var peerIds = (combo && combo.ipoIds) ? combo.ipoIds.slice() : [];
+  var totalNet = 0, totalGross = 0, totalStcg = 0, totalBrok = 0, totalBonus = 0;
+  var allApps = [];
+  var perIpo = [];
+  peerIds.forEach(function(pid) {
+    var catAllots = (_allotsByIpo[pid] || []).filter(function(a){ return a.category === category; });
+    var cr = ratesForCategory(pid, category);
+    var allottedCnt = catAllots.filter(function(a){ return a.status === 'allotted'; }).length;
+    var effBrok = allottedCnt > 0 ? cr.brok : 0;
+    var m = PoolMath.category(catAllots, cr.stcg, effBrok, cr.bonus);
+    totalNet   += m.net;
+    totalGross += m.gross;
+    totalStcg  += m.stcgAmt;
+    totalBrok  += effBrok;
+    totalBonus += m.bonusTotal;
+    perIpo.push({ ipoId: pid, applied: catAllots.length, allotted: allottedCnt, gross: m.gross, net: m.net, bonus: m.bonusTotal, stcg: m.stcgAmt, brok: effBrok });
+    catAllots.forEach(function(a){ allApps.push(a); });
+  });
+  var totalApps = allApps.length;
+  var totalAllotted = perIpo.reduce(function(s, x){ return s + x.allotted; }, 0);
+  var perApp = totalApps > 0 ? Math.floor(totalNet / totalApps) : 0;
+  var rem = totalNet - perApp * totalApps;
+  var sorted = allApps.slice().sort(function(a, b){ return cmpId(a.id, b.id); });
+  var amountsByAllotId = {};
+  for (var i = 0; i < sorted.length; i++) {
+    amountsByAllotId[sorted[i].id] = perApp + (i < rem ? 1 : 0);
+  }
+  return {
+    category: category,
+    totalNet: totalNet,
+    totalGross: totalGross,
+    totalStcg: totalStcg,
+    totalBrok: totalBrok,
+    totalBonus: totalBonus,
+    totalApps: totalApps,
+    totalAllotted: totalAllotted,
+    perApp: perApp,
+    remainder: rem,
+    perIpo: perIpo,
+    amountsByAllotId: amountsByAllotId,
+  };
+}
+window.comboCategorySummary = comboCategorySummary;
+
 // Recomputes exactly what Finalize payouts (screens-pool.jsx) would write for
 // one IPO right now: family-level settlement rows (rows), the per-PAN
 // breakdown (panRows, migration 011's settlement_pans table), and the rates
@@ -1036,7 +1091,11 @@ function groupNetProfit(allots) {
   return Object.keys(groups).reduce(function(sum, k) {
     var head = groups[k][0];
     var r = ratesForCategory(head.ipo, head.category);
-    var m = PoolMath.category(groups[k], r.stcg, r.brok, r.bonus);
+    var combo = _comboByIpo[head.ipo];
+    var inComboCat = !!(combo && (combo.categories || []).indexOf(head.category) !== -1);
+    var hasAllot = groups[k].some(function(a){ return a.status === 'allotted'; });
+    var effBrok = (inComboCat && !hasAllot) ? 0 : r.brok;
+    var m = PoolMath.category(groups[k], r.stcg, effBrok, r.bonus);
     return sum + m.net + m.bonusTotal;
   }, 0);
 }
@@ -1200,22 +1259,41 @@ function smeCapFor(ipo, ipoAllots) {
 // equal split. Keyed by allotment id. One source of truth for the leaderboards,
 // the member portfolio, the Profit Pool screen and the settlement ledger.
 function ipoPoolAmounts(ipo, ipoAllots) {
+  var combo = ipo && _comboByIpo[ipo.id];
+  var comboCats = {};
+  if (combo && Array.isArray(combo.categories)) {
+    combo.categories.forEach(function(c){ comboCats[c] = true; });
+  }
+  var out = {};
   if (ipo && ipo.type === 'SME') {
-    return PoolMath.smeShares(
+    var smeOut = PoolMath.smeShares(
       ipoAllots,
       function(cat){ return ratesForCategory(ipo.id, cat); },
       function(panId){ var p = _panById[panId]; return !!(p && p.lotOptOut); },
       smeCapFor(ipo, ipoAllots)
     );
+    Object.keys(smeOut).forEach(function(id){ out[id] = smeOut[id]; });
+  } else {
+    var cats = {};
+    ipoAllots.forEach(function(a){
+      if (comboCats[a.category]) return;
+      (cats[a.category] = cats[a.category] || []).push(a);
+    });
+    Object.keys(cats).forEach(function(cat) {
+      var r = ratesForCategory(ipo.id, cat);
+      var amts = PoolMath.panAmounts(cats[cat], r.stcg, r.brok, r.bonus);
+      Object.keys(amts).forEach(function(id){ out[id] = amts[id]; });
+    });
   }
-  var out = {};
-  var cats = {};
-  ipoAllots.forEach(function(a){ (cats[a.category] = cats[a.category] || []).push(a); });
-  Object.keys(cats).forEach(function(cat) {
-    var r = ratesForCategory(ipo.id, cat);
-    var amts = PoolMath.panAmounts(cats[cat], r.stcg, r.brok, r.bonus);
-    Object.keys(amts).forEach(function(id){ out[id] = amts[id]; });
-  });
+  if (combo && ipo) {
+    Object.keys(comboCats).forEach(function(cat) {
+      if (!ipoAllots.some(function(a){ return a.category === cat; })) return;
+      var amts = comboCategorySummary(combo, cat).amountsByAllotId;
+      ipoAllots.forEach(function(a) {
+        if (a.category === cat && amts[a.id] !== undefined) out[a.id] = amts[a.id];
+      });
+    });
+  }
   return out;
 }
 
@@ -1874,7 +1952,14 @@ function computeXirrData(ipoCache) {
 // the UI reads DB.pools. The raw _pools array is kept for internal rate lookups.
 function activePools() {
   return _pools.filter(function(p) {
-    return (_allotsByIpo[p.ipo] || []).some(function(a){ return a.status === 'allotted'; });
+    if ((_allotsByIpo[p.ipo] || []).some(function(a){ return a.status === 'allotted'; })) return true;
+    var combo = _comboByIpo[p.ipo];
+    if (!combo) return false;
+    return (combo.ipoIds || []).some(function(pid) {
+      return (_allotsByIpo[pid] || []).some(function(a){
+        return a.status === 'allotted' && (combo.categories || []).indexOf(a.category) !== -1;
+      });
+    });
   });
 }
 
@@ -1914,6 +1999,7 @@ function saveDBCache() {
       allotments: _allotments,
       pools: _pools,
       settlements: _settlements,
+      combos: _combos,
       contributorsByApp: _contributorsByApp,
       fundingModeByApp: _fundingModeByApp,
     }));
@@ -2580,6 +2666,59 @@ function buildDerivedAndSetDB() {
         if (!opts || !opts.skipReload) await refreshIpo(ipoId);
       },
 
+      // Link 2+ overlapping IPOs into one Combo Pool for selected categories
+      // (e.g., Day 1 bHNI + Day 2 bHNI = combined net ÷ total applications).
+      async saveComboPool(fields) {
+        fields = fields || {};
+        var ipoIds = Array.from(new Set((fields.ipoIds || []).filter(Boolean)));
+        var cats = Array.from(new Set((fields.categories || ['bHNI']).filter(Boolean)));
+        if (ipoIds.length < 2) throw new Error('Select at least 2 IPOs to link.');
+        if (!cats.length) throw new Error('Select at least one category to combine.');
+        var comboId = fields.id || null;
+        if (comboId) {
+          var upd = await window.sb.from('ipo_combos').update({ name: fields.name || null, categories: cats }).eq('id', comboId).select().single();
+          if (upd.error) {
+            if (isMissingColumn(upd.error, 'ipo_combos')) throw new Error('Run migration 035 in Supabase to enable Linked IPO Combo Pools.');
+            throw upd.error;
+          }
+          await window.sb.from('ipo_combo_ipos').delete().eq('combo_id', comboId);
+        } else {
+          var ins = await window.sb.from('ipo_combos').insert({ name: fields.name || null, categories: cats }).select().single();
+          if (ins.error) {
+            if (isMissingColumn(ins.error, 'ipo_combos')) throw new Error('Run migration 035 in Supabase to enable Linked IPO Combo Pools.');
+            throw ins.error;
+          }
+          comboId = ins.data.id;
+        }
+        // Detach selected IPOs from any previous combo link (one combo per IPO)
+        await window.sb.from('ipo_combo_ipos').delete().in('ipo_id', ipoIds);
+        var items = ipoIds.map(function(id){ return { combo_id: comboId, ipo_id: id }; });
+        var linkRes = await window.sb.from('ipo_combo_ipos').insert(items);
+        if (linkRes.error) throw linkRes.error;
+        if (!fields.skipReload) await loadDB({ uid: _currentUid });
+        return comboId;
+      },
+
+      async deleteComboPool(comboId, opts) {
+        var res = await window.sb.from('ipo_combos').delete().eq('id', comboId);
+        if (res.error) throw res.error;
+        if (!opts || !opts.skipReload) await loadDB({ uid: _currentUid });
+      },
+
+      // Finalize all IPOs belonging to a combo pool together so every IPO's
+      // settlements & settlement_pans reflect the combined pool shares.
+      async finalizeComboPayouts(comboId, opts) {
+        var combo = _combos.find(function(c){ return c.id === comboId; });
+        if (!combo) throw new Error('Linked combo pool not found.');
+        var ids = combo.ipoIds || [];
+        for (var i = 0; i < ids.length; i++) {
+          var pid = ids[i];
+          var payload = buildFinalizePayload(pid);
+          await window.DB.mutations.createSettlements(pid, payload.rows, payload.rates, payload.panRows, { skipReload: true });
+        }
+        if (!opts || !opts.skipReload) await loadDB({ uid: _currentUid });
+      },
+
       async backfillSettlementBreakdown() {
         var ipoIds = Array.from(new Set(_settlements.map(function(s){ return s.ipo; })));
         var result = { total: ipoIds.length, updated: 0, skipped: 0, failed: [] };
@@ -2651,6 +2790,7 @@ function buildDerivedAndSetDB() {
     allotments:   _allotments,
     pools:        activePools(),
     settlements:  _settlements,
+    combos:       _combos,
     kpis:         kpis,
     monthlyProfit: charts.monthlyProfit,
     smeVsMain:    charts.smeVsMain,
@@ -2664,6 +2804,7 @@ function buildDerivedAndSetDB() {
     ipo:    function(id){ return _ipoById[id]; },
     member: function(id){ return _memberById[id]; },
     pan:    function(id){ return _panById[id]; },
+    comboFor: function(ipoId){ return _comboByIpo[ipoId] || null; },
     allotsOfIpo: allotsOfIpo,
     allotsOfPan: allotsOfPan,
     memberIpoEarnings: memberIpoEarnings,
@@ -2674,6 +2815,31 @@ function buildDerivedAndSetDB() {
     mutations: mutations,
   };
 }
+
+// Human-readable inline funding summary for Admin screens (Allotments modal &
+// IpoDetails): lists the mode + contributing members/holders with amounts/%.
+function fmtFundingSummary(appId) {
+  if (!appId || !window.DB) return null;
+  var fg = window.DB.fundingFor(appId);
+  if (!fg || !fg.mode) return null;
+  var list = fg.contributors || [];
+  var modeLbl = { equal: 'Equal', amount: 'By ₹', percent: 'By %', pans: 'Equal' }[fg.mode] || fg.mode;
+  var parts = list.map(function(c) {
+    var p = c.pan ? _panById[c.pan] : null;
+    var m = p ? _memberById[p.member] : (c.member ? _memberById[c.member] : null);
+    var name = p ? p.holder : (m ? m.name : 'Member');
+    if (fg.mode === 'amount' && c.amount != null) return name + ' ' + fmtINR(c.amount, { compact: true });
+    if (fg.mode === 'percent' && c.amount != null) return name + ' ' + c.amount + '%';
+    return name;
+  });
+  return {
+    mode: fg.mode,
+    modeLabel: modeLbl,
+    count: list.length,
+    text: parts.join(' · '),
+  };
+}
+window.fmtFundingSummary = fmtFundingSummary;
 
 function hydrateDBFromCache(uid) {
   if (!uid) return false;
@@ -2691,6 +2857,7 @@ function hydrateDBFromCache(uid) {
     _allotments        = snap.allotments || [];
     _pools             = snap.pools || [];
     _settlements       = snap.settlements || [];
+    _combos            = snap.combos || [];
     _contributorsByApp = snap.contributorsByApp || {};
     _fundingModeByApp  = snap.fundingModeByApp || {};
     buildDerivedAndSetDB();
@@ -2777,7 +2944,7 @@ async function loadDB(opts) {
 
   // Fetch user (only if uid wasn't supplied by getSession), settings, and all
   // tables in ONE parallel batch instead of sequential waterfalls.
-  var [userRes, , membersRes, pansRes, iposRes, allotRes, poolsRes, settleRes, contribRes] = await Promise.all([
+  var [userRes, , membersRes, pansRes, iposRes, allotRes, poolsRes, settleRes, contribRes, combosRes, comboIposRes] = await Promise.all([
     hasUid ? Promise.resolve({ data: { user: { id: opts.uid } } }) : sb.auth.getUser(),
     loadPoolSettings(),
     fetchAll(function(){ return sb.from('members').select('*').order('name').order('id'); }),
@@ -2787,6 +2954,10 @@ async function loadDB(opts) {
     fetchAll(function(){ return sb.from('profit_pools').select('*').order('id'); }),
     fetchAll(function(){ return sb.from('settlements').select('*, profit_pools!inner(ipo_id)').order('created_at', { ascending: false }).order('id'); }),
     fetchAll(function(){ return sb.from('application_contributors').select('*').order('id'); })
+      .catch(function(){ return { data: [], error: null }; }),
+    fetchAll(function(){ return sb.from('ipo_combos').select('*').order('created_at', { ascending: false }); })
+      .catch(function(){ return { data: [], error: null }; }),
+    fetchAll(function(){ return sb.from('ipo_combo_ipos').select('*').order('created_at'); })
       .catch(function(){ return { data: [], error: null }; }),
   ]);
 
@@ -2823,6 +2994,22 @@ async function loadDB(opts) {
   _allotments  = txAllotments (allotRes.data    || []);
   _pools       = txPools      (poolsRes.data    || []);
   _settlements = txSettlements(settleRes.data   || []);
+
+  _combos = [];
+  if (combosRes && !combosRes.error && comboIposRes && !comboIposRes.error) {
+    var itemsByCombo = {};
+    (comboIposRes.data || []).forEach(function(ci) {
+      (itemsByCombo[ci.combo_id] = itemsByCombo[ci.combo_id] || []).push(ci.ipo_id);
+    });
+    _combos = (combosRes.data || []).map(function(c) {
+      return {
+        id: c.id,
+        name: c.name || '',
+        categories: Array.isArray(c.categories) && c.categories.length ? c.categories : ['bHNI'],
+        ipoIds: itemsByCombo[c.id] || [],
+      };
+    }).filter(function(c){ return c.ipoIds.length >= 2; });
+  }
 
   buildDerivedAndSetDB();
   saveDBCache();
@@ -3144,6 +3331,15 @@ window.MemberAPI = {
       return await memberCall(auth, 'member_pans_t', null, {});
     } catch (e) {
       if (memberFnMissing(e)) return null;
+      throw e;
+    }
+  },
+  poolMembers: async function (auth) {
+    if (!auth || !auth.token) return [];
+    try {
+      return (await memberCall(auth, 'pool_members_t', null, {})) || [];
+    } catch (e) {
+      if (memberFnMissing(e)) return [];
       throw e;
     }
   },

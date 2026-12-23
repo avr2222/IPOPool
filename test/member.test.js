@@ -1112,6 +1112,250 @@ async function run() {
       JSON.stringify({ pendSettles, mpAjay, mpFriend }));
   }
 
+  // ── 7. Applicant funding selection while applying + Admin badges ──────────
+  section('Applicant funding details while applying');
+  {
+    const env = makeEnv('#/apply/ipo-fund');
+    const { MemberAPI, MemberPortal } = env.win;
+    const { React, renderNode, collectText, findNodes } = env.rt;
+
+    env.setRpcHandler(async (name) => {
+      if (name === 'pool_members_t') return { data: null, error: { code: 'PGRST202', message: 'not found' } };
+      return { data: null, error: null };
+    });
+    const fallbackMembers = await MemberAPI.poolMembers({ token: 't'.repeat(40) });
+    check('MemberAPI.poolMembers returns empty array cleanly before migration 035',
+      Array.isArray(fallbackMembers) && fallbackMembers.length === 0);
+
+    let lastSubmitted = null;
+    env.ls.setItem('ipopool_member', JSON.stringify({
+      token: 't'.repeat(40),
+      memberId: 'm1',
+      name: 'Ajay',
+      holder: 'Ajay',
+      isHead: true,
+      pans: [{ id: 'p1', holder: 'Ajay', relation: 'Self', pan_masked: 'BBIPxxxx7K' }],
+    }));
+    env.setRpcHandler(async (name, args) => {
+      if (name === 'get_apply_ipo') return { data: { id: 'ipo-fund', name: 'Hyundai India', short: 'HYUND', type: 'Mainboard', status: 'Open', band_high: 1960, lot_size: 7, open_date: new Date(Date.now() - 86400000).toISOString().slice(0, 10), close_date: new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10) }, error: null };
+      if (name === 'pool_members_t') return { data: [
+        { id: 'm1', name: 'Ajay', avatar_hue: 120, is_self: true },
+        { id: 'm2', name: 'Venkat', avatar_hue: 200, is_self: false },
+        { id: 'm3', name: 'Ashok', avatar_hue: 260, is_self: false },
+      ], error: null };
+      if (name === 'my_ipo_applications_t') return { data: [
+        {
+          pan_id: 'p1', category: 'bHNI', lots: 73, allot_status: 'pending',
+          funding_mode: 'amount',
+          contributors: [
+            { pan_id: 'p1', member_id: 'm1', member_name: 'Ajay', amount: 600000 },
+            { pan_id: 'p2', member_id: 'm2', member_name: 'Venkat', amount: 400000 },
+          ],
+        },
+      ], error: null };
+      if (name === 'ipo_applicants_t') return { data: [
+        { pan_id: 'p1', holder: 'Ajay', pan_masked: 'BBIPxxxx7K', member_name: 'Ajay', category: 'bHNI', lots: 73, status: 'pending', funding_mode: 'amount', funding_count: 2 },
+      ], error: null };
+      if (name === 'submit_applications_t') { lastSubmitted = args; return { data: { ok: true, count: 1 }, error: null }; }
+      return { data: null, error: null };
+    });
+
+    renderNode(React.createElement(MemberPortal, { ipoId: 'ipo-fund', dark: false, onToggleDark: () => {}, onSwitchToAdmin: () => {} }));
+    await env.rt.flushEffects();
+    renderNode(React.createElement(MemberPortal, { ipoId: 'ipo-fund', dark: false, onToggleDark: () => {}, onSwitchToAdmin: () => {} }));
+    await env.rt.flushEffects();
+    renderNode(React.createElement(MemberPortal, { ipoId: 'ipo-fund', dark: false, onToggleDark: () => {}, onSwitchToAdmin: () => {} }));
+    await env.rt.flushEffects();
+    const applyTree = renderNode(React.createElement(MemberPortal, { ipoId: 'ipo-fund', dark: false, onToggleDark: () => {}, onSwitchToAdmin: () => {} }));
+    const applyTxt = collectText(applyTree);
+    const holderWeight = findNodes(applyTree, n => n.tag === 'input' && n.props['aria-label'] === 'Holder contribution for Ajay')[0];
+    const searchMemberInput = findNodes(applyTree, n => n.tag === 'input' && n.props['aria-label'] === 'Search funding member for Ajay')[0];
+    check('MemberApply pre-fills saved By ₹ funding split, lists pool members dropdown, and Who\'s applied shows Group funded badge',
+      /Venkat/.test(applyTxt)
+      && holderWeight && holderWeight.props.value === '600000'
+      && !!searchMemberInput
+      && /\+\s+Ashok/.test(applyTxt)
+      && /Group funded\s*·\s*2/.test(applyTxt),
+      applyTxt.slice(-450));
+
+    // Add Ashok as 3rd funder with ₹1,00,000 and submit
+    const addAshokBtn = findNodes(applyTree, n => n.tag === 'button' && /\+\s+Ashok/.test(collectText(n)))[0];
+    addAshokBtn.props.onClick();
+    const withAshokTree = renderNode(React.createElement(MemberPortal, { ipoId: 'ipo-fund', dark: false, onToggleDark: () => {}, onSwitchToAdmin: () => {} }));
+    const ashokInput = findNodes(withAshokTree, n => n.tag === 'input' && n.props['aria-label'] === 'Contribution for Ashok')[0];
+    ashokInput.props.onChange({ target: { value: '100000' } });
+    const readySubmitTree = renderNode(React.createElement(MemberPortal, { ipoId: 'ipo-fund', dark: false, onToggleDark: () => {}, onSwitchToAdmin: () => {} }));
+    const submitBtn = findNodes(readySubmitTree, n => n.tag === 'button' && /Update application/.test(collectText(n)))[0];
+    await submitBtn.props.onClick();
+    check('submitApplications submits funding_mode and member/PAN contributors array',
+      lastSubmitted && Array.isArray(lastSubmitted.p_rows)
+      && lastSubmitted.p_rows[0].funding_mode === 'amount'
+      && lastSubmitted.p_rows[0].contributors.length === 3
+      && lastSubmitted.p_rows[0].contributors.some(c => c.member_id === 'm3' && c.amount === 100000),
+      JSON.stringify(lastSubmitted));
+  }
+
+  // ── 8. Linked IPO Combo Pool (6 Day-1 + 4 Day-2 = 10 bHNI apps) ──────────
+  section('Linked IPO Combo Pool end-to-end');
+  {
+    const env = makeEnv('#/');
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'build', 'admin.js'), 'utf8'), env.win, { filename: 'build/admin.js' });
+    const { React, renderNode, collectText } = env.win ? env.rt : {};
+
+    const mems = Array.from({ length: 10 }, (_, i) => ({
+      id: 'm' + (i + 1),
+      name: 'User' + (i + 1),
+      email: null, phone: null, upi_id: 'u' + (i + 1) + '@upi', avatar_hue: (i * 35) % 360, is_admin: i === 0,
+    }));
+    const pans = mems.map((m, i) => ({
+      id: 'p' + (i + 1), member_id: m.id, pan: 'AAAA' + String(1000 + i) + 'A', holder_name: 'Holder' + (i + 1), relation: 'Self', status: 'Active',
+    }));
+    const apps = [
+      ...Array.from({ length: 6 }, (_, i) => ({ id: 'a-d1-' + i, ipo_id: 'ipo-d1', pan_id: pans[i].id, category: 'bHNI', lots: 68, funding_mode: null })),
+      ...Array.from({ length: 4 }, (_, i) => ({ id: 'a-d2-' + i, ipo_id: 'ipo-d2', pan_id: pans[6 + i].id, category: 'bHNI', lots: 68, funding_mode: null })),
+    ];
+    const allots = apps.map((ap, idx) => ({
+      id: 'al-' + idx,
+      application_id: ap.id,
+      status: idx === 0 ? 'allotted' : 'not_allotted',
+      shares: idx === 0 ? 1000 : 0,
+      gain: idx === 0 ? 150000 : 0,
+      sell_price: idx === 0 ? 250 : null,
+    }));
+    const tables = {
+      pool_settings: [{ id: 1, stcg_rate: 20, brokerage: 20, bonus_rate: 0, idle_rate: 2.5 }],
+      members: mems,
+      pan_accounts: pans,
+      ipos: [
+        { id: 'ipo-d1', name: 'Day One Co', short_name: 'DAY1', type: 'Mainboard', status: 'Listed', band_low: 100, band_high: 100, lot_size: 10, lot_value: 1000, open_date: '2026-12-10', close_date: '2026-12-12', allot_date: '2026-12-13', list_date: '2026-12-15', list_price: 250 },
+        { id: 'ipo-d2', name: 'Day Two Co', short_name: 'DAY2', type: 'Mainboard', status: 'Listed', band_low: 100, band_high: 100, lot_size: 10, lot_value: 1000, open_date: '2026-12-11', close_date: '2026-12-13', allot_date: '2026-12-14', list_date: '2026-12-16', list_price: 120 },
+      ],
+      applications: apps,
+      allotments: allots,
+      application_contributors: [],
+      profit_pools: [
+        { id: 'pl-d1', ipo_id: 'ipo-d1', status: 'Distributing', stcg_rate: 20, brokerage: 0, bonus_rate: 0 },
+      ],
+      settlements: [],
+      settlement_pans: [],
+      ipo_combos: [],
+      ipo_combo_ipos: [],
+    };
+    let nextId = 500;
+    const clone = o => JSON.parse(JSON.stringify(o));
+    const enrich = (tbl, row) => {
+      const r = clone(row);
+      if (tbl === 'allotments') r.applications = clone(tables.applications.find(a => a.id === r.application_id) || null);
+      if (tbl === 'settlements') {
+        const pl = tables.profit_pools.find(p => p.id === r.pool_id);
+        r.profit_pools = pl ? { ipo_id: pl.ipo_id } : null;
+      }
+      return r;
+    };
+    const makeQuery = (tbl) => {
+      let mode = 'select', payload = null, onConf = null;
+      const filters = [];
+      let singleMode = false;
+      const applyFilters = rows => rows.filter(r => filters.every(([op, k, v]) => {
+        const val = k.includes('.') ? k.split('.').reduce((o, x) => o && o[x], r) : r[k];
+        return op === 'eq' ? val === v : (op === 'in' ? v.includes(val) : true);
+      }));
+      const exec = async () => {
+        const list = tables[tbl] || [];
+        if (mode === 'select') {
+          const out = applyFilters(list.map(r => enrich(tbl, r)));
+          return { data: singleMode ? (out[0] || null) : out, error: null };
+        }
+        if (mode === 'insert' || mode === 'upsert') {
+          const items = Array.isArray(payload) ? payload : [payload];
+          const res = items.map(raw => {
+            const it = clone(raw);
+            let ex = null;
+            if (mode === 'upsert') {
+              if (onConf === 'ipo_id') ex = list.find(r => r.ipo_id === it.ipo_id);
+              else if (onConf === 'pool_id,member_id,category') ex = list.find(r => r.pool_id === it.pool_id && r.member_id === it.member_id && r.category === it.category);
+              else if (onConf === 'pool_id,pan_id,category') ex = list.find(r => r.pool_id === it.pool_id && r.pan_id === it.pan_id && r.category === it.category);
+            }
+            if (ex) { Object.assign(ex, it); return enrich(tbl, ex); }
+            const row = Object.assign({ id: 'g-' + (++nextId), created_at: new Date().toISOString() }, it);
+            list.push(row);
+            return enrich(tbl, row);
+          });
+          return { data: singleMode ? res[0] : res, error: null };
+        }
+        if (mode === 'update') {
+          const matched = applyFilters(list);
+          matched.forEach(r => Object.assign(r, clone(payload)));
+          const out = matched.map(r => enrich(tbl, r));
+          return { data: singleMode ? (out[0] || null) : out, error: null };
+        }
+        if (mode === 'delete') {
+          const matched = applyFilters(list);
+          tables[tbl] = list.filter(r => !matched.includes(r));
+          return { data: matched.map(r => enrich(tbl, r)), error: null };
+        }
+        return { data: null, error: null };
+      };
+      const q = {
+        select() { return q; },
+        insert(p) { mode = 'insert'; payload = p; return q; },
+        upsert(p, opts) { mode = 'upsert'; payload = p; onConf = opts && opts.onConflict; return q; },
+        update(p) { mode = 'update'; payload = p; return q; },
+        delete() { mode = 'delete'; return q; },
+        eq(k, v) { filters.push(['eq', k, v]); return q; },
+        in(k, v) { filters.push(['in', k, v]); return q; },
+        range() { return q; },
+        order() { return q; },
+        single() { singleMode = true; return exec(); },
+        then(res, rej) { return exec().then(res, rej); },
+      };
+      return q;
+    };
+    env.win.sb.from = tbl => makeQuery(tbl);
+    env.win.sb.auth.getUser = async () => ({ data: { user: { id: 'admin-u' } } });
+
+    await env.win.loadDB({ uid: 'admin-u' });
+    const comboId = await env.win.DB.mutations.saveComboPool({
+      name: 'Week 1 bHNI',
+      ipoIds: ['ipo-d1', 'ipo-d2'],
+      categories: ['bHNI'],
+    });
+    const cs = env.win.comboCategorySummary(env.win.DB.comboFor('ipo-d1'), 'bHNI');
+    check('comboCategorySummary combines 6 Day-1 + 4 Day-2 bHNI apps (120000 ÷ 10 = 12000/app, zero fake Day-2 brokerage)',
+      cs.totalApps === 10 && cs.totalAllotted === 1 && cs.totalNet === 120000 && cs.perApp === 12000 && cs.totalBrok === 0,
+      JSON.stringify(cs));
+
+    await env.win.DB.mutations.finalizeComboPayouts(comboId);
+    const d1Settles = tables.settlements.filter(s => { const p = tables.profit_pools.find(x => x.id === s.pool_id); return p && p.ipo_id === 'ipo-d1'; });
+    const d2Settles = tables.settlements.filter(s => { const p = tables.profit_pools.find(x => x.id === s.pool_id); return p && p.ipo_id === 'ipo-d2'; });
+    const sumAmt = arr => arr.reduce((s, x) => s + x.amount, 0);
+    check('finalizeComboPayouts writes Day-1 (72000 across 6) + Day-2 (48000 across 4) settlements and surfaces Day-2 in DB.pools',
+      d1Settles.length === 6 && sumAmt(d1Settles) === 72000
+      && d2Settles.length === 4 && sumAmt(d2Settles) === 48000
+      && env.win.DB.pools.some(p => p.ipo === 'ipo-d2')
+      && env.win.DB.memberProfits.every(mp => mp.profit === 12000),
+      JSON.stringify({ d1: sumAmt(d1Settles), d2: sumAmt(d2Settles), pools: env.win.DB.pools.length }));
+
+    env.rt.reset();
+    const { ProfitPooling, SettlementLedger } = env.win;
+    const poolTree = renderNode(React.createElement(ProfitPooling, { navigate: () => {}, id: 'ipo-d1' }));
+    const poolTxt = collectText(poolTree);
+    check('ProfitPooling displays Linked combo pool banner, Combo (10 apps), and ₹12,000/app',
+      /Linked combo pool/.test(poolTxt) && /Combo \(\s*10\s+apps\)/.test(poolTxt) && /₹12,000/.test(poolTxt),
+      poolTxt.slice(0, 650));
+
+    env.rt.reset();
+    const settleTree = renderNode(React.createElement(SettlementLedger, { navigate: () => {}, id: 'ipo-d1' }));
+    const settleTxt = collectText(settleTree);
+    check('SettlementLedger computes cross-combo Minimal transfer plan paying Day-1 & Day-2 applicants (₹1,08,000 across 9 transfers)',
+      /Linked combo pool/.test(settleTxt)
+      && /bHNI\s+₹12,000\/PAN/.test(settleTxt)
+      && /User1\s+−\s+₹1,08,000\s+pays/.test(settleTxt)
+      && /User10\s+\+\s+₹12,000\s+gets/.test(settleTxt)
+      && /User10\s+Receives/.test(settleTxt),
+      settleTxt.slice(-600));
+  }
+
   console.log('\n' + (failures ? failures + ' FAILURE(S)' : 'all member portal checks hold'));
   process.exit(failures ? 1 : 0);
 }
