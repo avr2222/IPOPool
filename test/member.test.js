@@ -590,6 +590,46 @@ async function run() {
       && /2\s+PAN\s*s\s+selected/.test(syncedTxt)
       && updatedStored && Array.isArray(updatedStored.pans) && updatedStored.pans.length === 2,
       syncedTxt.slice(0, 500));
+
+    // Switching to My profits tab inside #/apply/<ipoId> renders full MemberSummary insights + Refresh + Account
+    env.setRpcHandler(async (name) => {
+      if (name === 'get_apply_ipo') return { data: { id: 'ipo-apply-1', name: 'Carlsberg India', short: 'CARLSBERG', type: 'Mainboard', status: 'Open', band_low: 100, band_high: 110, lot_size: 100, lot_value: 11000 }, error: null };
+      if (name === 'member_pans_t') return { data: null, error: { code: 'PGRST202' } };
+      if (name === 'member_summary_t') return {
+        data: {
+          member_id: 'm1', name: 'VENKAT', is_head: true, scope: 'family',
+          total_profit: 120000, paid_profit: 120000, pending_profit: 0, total_bonus: 7375,
+          ipos_applied: 2, pans_applied: 4, allotments: 1,
+          rank: 3, total_members: 15, next_rank_gap: 2400, solo_profit: 85000,
+          blocked_capital: 22000, blocked_ipos: 1,
+          cat_split: [{ category: 'Retail', profit: 45000, bonus: 375 }, { category: 'bHNI', profit: 75000, bonus: 7000 }],
+          open_ipos: [], cashflows: [], payouts: [],
+          ipos: [
+            { ipo_id: 'i1', name: 'Alpha Tech', short: 'Alpha', type: 'Mainboard', applied: 2, allotted: 1, profit: 70000, bonus: 7000, settle_status: 'paid', allot_state: 'allotted', date: '2026-11-15' },
+            { ipo_id: 'i2', name: 'Beta Corp', short: 'Beta', type: 'SME', applied: 2, allotted: 0, profit: 50000, bonus: 375, settle_status: 'paid', allot_state: 'not_allotted', date: '2026-10-12' },
+          ],
+          pans: [{ pan_id: 'p1', holder: 'VENKAT', relation: 'Self', applied: 4, allotted: 1, bonus: 7375, pool_share: 112625, total: 120000 }],
+        },
+        error: null,
+      };
+      return { data: [], error: null };
+    });
+    const applySummaryBtn = findNodes(syncedTree, n => n.tag === 'button' && collectText(n).trim() === 'My profits')[0];
+    check('#/apply link displays My profits tab button', !!applySummaryBtn);
+    applySummaryBtn.props.onClick();
+    renderNode(React.createElement(MemberPortal, { ipoId: 'ipo1', dark: false, onToggleDark: () => {}, onSwitchToAdmin: () => {} }));
+    await env.rt.flushEffects();
+    const applySummaryTree = renderNode(React.createElement(MemberPortal, { ipoId: 'ipo1', dark: false, onToggleDark: () => {}, onSwitchToAdmin: () => {} }));
+    const applySummaryTxt = collectText(applySummaryTree);
+    check('#/apply -> My profits shows Refresh, Account, Rank gap, Blocked ASBA, Pooled vs solo, Monthly profit & Breakdown',
+      /Account/.test(applySummaryTxt)
+      && /₹2,400\s+behind #2/.test(applySummaryTxt)
+      && /Blocked in ASBA/.test(applySummaryTxt)
+      && /Pooled vs going solo/.test(applySummaryTxt)
+      && /Monthly profit trend/.test(applySummaryTxt)
+      && /Profit breakdown/.test(applySummaryTxt)
+      && /1\s*\/\s*4\s+allotted\s*\(\s*25\s*%\)/.test(applySummaryTxt),
+      applySummaryTxt.slice(-400));
   }
 
   // ── 4. Admin Dashboard & SVG charts (build/admin.js) ──────────────────────

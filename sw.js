@@ -2,13 +2,12 @@
 // Strategy:
 //   - Immutable versioned CDN libs (React, Supabase client, fonts): cache-first
 //     so repeat loads & refreshes never block on third-party CDNs.
-//   - HTML navigations: network-first (picks up new deploys immediately) with
-//     cache fallback when offline.
-//   - Same-origin static assets (JS, CSS, icons, manifests): stale-while-
-//     revalidate so refreshes serve instantly from cache while refreshing in
-//     the background; bumping CACHE on deploy pre-caches the new bundles.
+//   - HTML navigations & app code (build/*.js, src/*.js, src/*.css): network-first
+//     with HTTP cache revalidation so deploys reach users on their very next open,
+//     falling back to cache when offline.
+//   - Same-origin images & manifests: stale-while-revalidate.
 //   - Supabase API & other cross-origin APIs: network-only (never cached).
-const CACHE = 'ipo-pool-v90';
+const CACHE = 'ipo-pool-v91';
 
 const APP_ASSETS = [
   './',
@@ -72,11 +71,14 @@ self.addEventListener('fetch', e => {
     return;
   }
 
-  // HTML navigations: network-first so deploys reach users immediately,
-  // falling back to cached shell when offline.
-  if (e.request.mode === 'navigate') {
+  // HTML navigations & app scripts/stylesheets: network-first (revalidating
+  // against GitHub Pages CDN's 10-min HTTP cache) so deploys reach both #/me
+  // and #/apply/... immediately, falling back to cache when offline.
+  const urlPath = new URL(url).pathname;
+  const isAppCode = urlPath.endsWith('.js') || urlPath.endsWith('.css');
+  if (e.request.mode === 'navigate' || isAppCode) {
     e.respondWith(
-      fetch(e.request)
+      fetch(e.request.url, { cache: 'no-cache' })
         .then(res => {
           if (res && res.ok) {
             const clone = res.clone();
@@ -84,13 +86,12 @@ self.addEventListener('fetch', e => {
           }
           return res;
         })
-        .catch(() => caches.match(e.request).then(c => c || caches.match('./index.html')))
+        .catch(() => caches.match(e.request).then(c => c || (e.request.mode === 'navigate' ? caches.match('./index.html') : Response.error())))
     );
     return;
   }
 
-  // Same-origin sub-resources (bundles, CSS, icons, manifests):
-  // stale-while-revalidate for instant page loads and refreshes.
+  // Same-origin non-code assets (icons, manifests): stale-while-revalidate.
   e.respondWith(
     caches.match(e.request).then(cached => {
       const networkFetch = fetch(e.request)

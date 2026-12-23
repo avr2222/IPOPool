@@ -200,7 +200,7 @@ function MemberPortal({ ipoId, dark, onToggleDark, onSwitchToAdmin }) {
     return () => { window.MemberAPI.onSessionExpired = null; };
   }, []);
 
-  const showInternalApply = !applyMode && !!internalApplyIpo && !!session;
+  const showInternalApply = !!internalApplyIpo && !!session;
 
   return (
     <div style={{ minHeight: '100vh', background: 'radial-gradient(1100px 480px at 50% -8%, var(--brand-tint), transparent 62%), var(--bg)', display: 'grid', placeItems: 'center', padding: '28px 14px calc(28px + env(safe-area-inset-bottom, 0px))' }}>
@@ -211,7 +211,7 @@ function MemberPortal({ ipoId, dark, onToggleDark, onSwitchToAdmin }) {
             {onToggleDark && (
               <IconButton name={dark ? 'sun' : 'moon'} size={34} tip="Toggle theme" onClick={onToggleDark} />
             )}
-            {session && !applyMode && !showInternalApply && (
+            {session && (!applyMode || tab === 'summary') && !showInternalApply && (
               <>
                 <IconButton name="refresh" size={34} tip="Refresh" spin={summaryRefreshing}
                   disabled={summaryRefreshing} onClick={() => setRefreshNonce(n => n + 1)} />
@@ -282,7 +282,10 @@ function MemberPortal({ ipoId, dark, onToggleDark, onSwitchToAdmin }) {
                     : <MemberSummary session={session} refreshNonce={refreshNonce}
                         onRefreshingChange={setSummaryRefreshing}
                         onDataChange={setSummaryData}
-                        onOpenApply={(oi) => setInternalApplyIpo(oi)}
+                        onOpenApply={(oi) => {
+                          if (applyMode && oi && oi.id === ipoId) { setInternalApplyIpo(null); setTab('apply'); }
+                          else setInternalApplyIpo(oi);
+                        }}
                         onOpenAccount={() => setAccountOpen(true)}
                         onRefresh={() => setRefreshNonce(n => n + 1)} />}
                 </>
