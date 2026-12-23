@@ -431,8 +431,9 @@ function MemberMonthlyChart({ months, f }) {
   );
 }
 
-function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange, onOpenApply, onOpenAccount, onRefresh }) {
-  const cacheKey = useMemo(() => memberSummaryCacheKey(session), [session && session.key]);
+function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange, onOpenApply, onOpenAccount, onRefresh, api, isPreview }) {
+  const memberApi = api || window.MemberAPI;
+  const cacheKey = useMemo(() => (isPreview ? null : memberSummaryCacheKey(session)), [isPreview, session && session.key]);
   const [data, setData] = useState(() => {
     if (!cacheKey) return null;
     try {
@@ -477,7 +478,7 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
     setErr(''); setErrInfo('');
     if (data) setRefreshing(true); else setLoading(true);
     if (onRefreshingChange) onRefreshingChange(true);
-    window.MemberAPI.summary(session)
+    memberApi.summary(session)
       .then(d => {
         if (!alive) return;
         const now = Date.now();
@@ -645,6 +646,7 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
   const soloProfit     = !isFyScoped && d.solo_profit != null ? Number(d.solo_profit) : null;
   const poolDelta      = soloProfit != null ? Math.round(scopedProfit - soloProfit) : null;
   const blockedCap     = !isFyScoped && d.blocked_capital > 0 ? Number(d.blocked_capital) : 0;
+  const blockedFunded  = !isFyScoped && d.blocked_funded_capital > 0 ? Number(d.blocked_funded_capital) : 0;
 
   const statItems = [
     {
@@ -682,7 +684,9 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
       label: 'Blocked in ASBA',
       value: f(blockedCap, { compact: true }),
       tone: 'var(--info)',
-      sub: `across ${d.blocked_ipos || 1} pending IPO${(d.blocked_ipos || 1) === 1 ? '' : 's'}`,
+      sub: blockedFunded > 0
+        ? `across ${d.blocked_ipos || 1} pending IPO${(d.blocked_ipos || 1) === 1 ? '' : 's'} · incl. ${f(blockedFunded, { compact: true })} funded`
+        : `across ${d.blocked_ipos || 1} pending IPO${(d.blocked_ipos || 1) === 1 ? '' : 's'}`,
     }] : []),
     {
       key: 'applied',
@@ -708,7 +712,7 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
           {updatedLabel && <span style={{ fontWeight: 600, color: 'var(--ink-4, var(--ink-3))' }}> · {updatedLabel}</span>}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          {isFamily && (
+          {isFamily && !isPreview && (
             <button onClick={onOpenAccount} style={{
               border: '1px solid var(--border)', background: 'var(--surface)', borderRadius: 999,
               padding: '3px 10px', fontSize: 11, fontWeight: 700, cursor: 'pointer',
@@ -745,7 +749,7 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
               </div>
             </div>
           </div>
-          {isFamily && !d.upi_id && onOpenAccount && (
+          {isFamily && !d.upi_id && !isPreview && onOpenAccount && (
             <Button variant="ghost" size="sm" onClick={onOpenAccount}>Add UPI ID</Button>
           )}
         </Card>
@@ -1215,7 +1219,7 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
         );
       })()}
 
-      {a2hs.visible && (
+      {!isPreview && a2hs.visible && (
         <Card pad={14} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, background: 'var(--surface-2)' }}>
           <div style={{ minWidth: 0 }}>
             <div style={{ fontSize: 13, fontWeight: 800 }}>Add IPO Pool to Home Screen</div>
@@ -1238,6 +1242,7 @@ function MemberSummary({ session, refreshNonce, onRefreshingChange, onDataChange
         <MemberIpoDetailModal
           ipoRow={selectedIpo}
           session={session}
+          api={memberApi}
           cacheRef={detailCacheRef}
           onClose={() => setSelectedIpo(null)} />
       )}
@@ -1470,7 +1475,8 @@ const MEMBER_ALLOT_META = {
 };
 const MEMBER_CAT_TONE = { SME: 'sme', Retail: 'neutral', sHNI: 'info', bHNI: 'warn' };
 
-function MemberIpoDetailModal({ ipoRow, session, cacheRef, onClose }) {
+function MemberIpoDetailModal({ ipoRow, session, api, cacheRef, onClose }) {
+  const memberApi = api || window.MemberAPI;
   const f = (n, o) => (window.fmtINR ? window.fmtINR(n, o) : '₹' + (n || 0));
   const ipoId = ipoRow.ipo_id;
   const cached = cacheRef && cacheRef.current ? cacheRef.current[ipoId] : null;
@@ -1484,7 +1490,7 @@ function MemberIpoDetailModal({ ipoRow, session, cacheRef, onClose }) {
     if (cached && retrySeq === 0) { setDetail(cached); setLoading(false); return; }
     let alive = true;
     setLoading(true); setErr(''); setErrInfo('');
-    window.MemberAPI.ipoDetail(session, ipoId)
+    memberApi.ipoDetail(session, ipoId)
       .then(d => {
         if (!alive) return;
         if (cacheRef && cacheRef.current && d) cacheRef.current[ipoId] = d;

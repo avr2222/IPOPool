@@ -1203,6 +1203,26 @@ function AdminPanel() {
   const [memberQuery,  setMemberQuery]  = useState('');
   const [memberFilter, setMemberFilter] = useState('all'); // 'all' | 'no-upi' | 'inactive-pan'
   const [copiedPanId,  setCopiedPanId]  = useState(null);
+  const [previewMemberId, setPreviewMemberId] = useState(null);
+  const [previewPanId,    setPreviewPanId]    = useState(null);
+  const [previewReady,    setPreviewReady]    = useState(false);
+  const [previewLoadErr,  setPreviewLoadErr]  = useState('');
+  const [previewSeq,      setPreviewSeq]      = useState(0);
+
+  const openMemberPreview = async (memberId, panId = null) => {
+    setPreviewMemberId(memberId);
+    setPreviewPanId(panId);
+    setPreviewLoadErr('');
+    if (window.MemberSummary) { setPreviewReady(true); return; }
+    setPreviewReady(false);
+    try {
+      if (window.loadScriptOnce) await window.loadScriptOnce('build/member.js');
+      setPreviewReady(!!window.MemberSummary);
+      if (!window.MemberSummary) setPreviewLoadErr('Could not load member view bundle.');
+    } catch (e) {
+      setPreviewLoadErr((e && e.message) || 'Could not load member view.');
+    }
+  };
   const copyPan = (p) => {
     try {
       navigator.clipboard.writeText(p.pan);
@@ -1551,6 +1571,9 @@ function AdminPanel() {
                           </div>
                         </div>
                         <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+                          {mPans.some(p => p.status !== 'Inactive') && (
+                            <IconButton name="eye" size={30} tip="Preview #/me as member" onClick={() => openMemberPreview(m.id)} />
+                          )}
                           <IconButton name="plus" size={30} tip="Add PAN" onClick={() => { setShowAddPan(m.id); setPanForm({ pan: '', holderName: '', relation: 'Self', bank: '' }); }} />
                           <IconButton name="edit" size={30} tip="Edit member" onClick={() => openEditMember(m)} />
                           {!m.you && <IconButton name="trash" size={30} tip="Remove member" onClick={() => deleteMember(m.id, m.name)} />}
@@ -1778,7 +1801,14 @@ function AdminPanel() {
                     <div style={{ fontSize: 12, color: 'var(--ink-3)' }}>{m.email || m.phone || 'No contact on file'} · {mPans.length} PAN{mPans.length !== 1 ? 's' : ''}</div>
                   </div>
                 </div>
-                <IconButton name="x" size={32} onClick={() => setProfileMember(null)} />
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  {mPans.some(p => p.status !== 'Inactive') && (
+                    <Button variant="soft" size="sm" icon="eye" onClick={() => { setProfileMember(null); openMemberPreview(m.id); }}>
+                      Preview #/me
+                    </Button>
+                  )}
+                  <IconButton name="x" size={32} onClick={() => setProfileMember(null)} />
+                </div>
               </div>
 
               {/* Body (scrollable) */}
@@ -2864,6 +2894,76 @@ function AdminPanel() {
               )}
             </div>
           </Modal>
+        );
+      })()}
+
+      {/* ── Preview #/me as Member modal ── */}
+      {previewMemberId && (() => {
+        const pm = D.members.find(x => x.id === previewMemberId);
+        if (!pm) return null;
+        const activePans = D.pans.filter(p => p.member === pm.id && p.status !== 'Inactive');
+        const headPan = activePans.find(p => String(p.relation || '').toLowerCase() === 'self') || activePans[0] || null;
+        const selPanObj = activePans.find(p => p.id === previewPanId) || headPan;
+        const isHeadView = selPanObj ? String(selPanObj.relation || '').toLowerCase() === 'self' : true;
+        const previewSession = {
+          memberId: pm.id,
+          name: pm.name,
+          holder: selPanObj ? selPanObj.holder : pm.name,
+          isHead: isHeadView,
+          pans: isHeadView ? activePans : (selPanObj ? [selPanObj] : []),
+          key: `preview-${pm.id}-${selPanObj ? selPanObj.id : 'all'}`,
+        };
+        const previewApi = {
+          summary: () => window.MemberAPI.adminPreviewSummary(pm.id, selPanObj ? selPanObj.id : null),
+          ipoDetail: (_s, ipoId) => window.MemberAPI.adminPreviewIpoDetail(pm.id, ipoId, selPanObj ? selPanObj.id : null),
+        };
+        return (
+          <div className="modal-overlay" onClick={e => { if (e.target === e.currentTarget) setPreviewMemberId(null); }}
+            style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.55)', zIndex: 66, display: 'grid', placeItems: 'center', padding: 12 }}>
+            <div className="modal-card" onClick={e => e.stopPropagation()}
+              style={{ background: 'var(--bg)', borderRadius: 'var(--r-lg)', width: '100%', maxWidth: 680, boxShadow: 'var(--sh-pop)', maxHeight: '92vh', display: 'flex', flexDirection: 'column', overflow: 'hidden', animation: 'popIn .22s cubic-bezier(.2,.7,.3,1)' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '12px 16px', borderBottom: '1px solid var(--border)', background: 'var(--brand-tint)', flexShrink: 0, flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
+                  <Icon name="eye" size={16} color="var(--brand)" />
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: 13.5, fontWeight: 800, color: 'var(--brand)' }}>Previewing {pm.name}'s #/me view</div>
+                    <div style={{ fontSize: 11, color: 'var(--ink-2)' }}>Read-only admin preview — exact member view &amp; breakdown</div>
+                  </div>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  {activePans.length > 1 && (
+                    <select value={selPanObj ? selPanObj.id : ''} onChange={e => { setPreviewPanId(e.target.value || null); setPreviewSeq(n => n + 1); }}
+                      aria-label="Preview PAN scope"
+                      style={{ ...inputSt, width: 'auto', padding: '4px 8px', fontSize: 11.5 }}>
+                      {activePans.map(p => (
+                        <option key={p.id} value={p.id}>
+                          {String(p.relation || '').toLowerCase() === 'self' ? `${p.holder} (Family view)` : `${p.holder} (${p.relation})`}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  <IconButton name="refresh" size={30} tip="Reload preview" onClick={() => setPreviewSeq(n => n + 1)} />
+                  <IconButton name="x" size={30} onClick={() => setPreviewMemberId(null)} />
+                </div>
+              </div>
+              <div style={{ padding: '16px', overflowY: 'auto', flex: 1 }}>
+                {previewLoadErr ? (
+                  <Card pad={24} style={{ textAlign: 'center', color: 'var(--loss)', fontSize: 13, fontWeight: 700 }}>{previewLoadErr}</Card>
+                ) : !previewReady || !window.MemberSummary ? (
+                  <Card pad={24} style={{ textAlign: 'center', color: 'var(--ink-3)', fontSize: 13 }}>Loading member view…</Card>
+                ) : (
+                  <window.MemberSummary
+                    key={previewSession.key}
+                    session={previewSession}
+                    api={previewApi}
+                    isPreview
+                    refreshNonce={previewSeq}
+                    onRefresh={() => setPreviewSeq(n => n + 1)}
+                  />
+                )}
+              </div>
+            </div>
+          </div>
         );
       })()}
 

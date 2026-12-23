@@ -305,6 +305,7 @@ async function run() {
       total_bonus: 500,
       solo_profit: 10000,
       blocked_capital: 210000,
+      blocked_funded_capital: 50000,
       blocked_ipos: 2,
       rank: 2,
       total_members: 8,
@@ -367,6 +368,7 @@ async function run() {
       && /Zeta Power/.test(txt)
       && /Blocked in ASBA/.test(txt)
       && /₹2\.10 L/.test(txt)
+      && /incl\.\s*₹50,000\s+funded/.test(txt)
       && /Pooled vs going solo/.test(txt)
       && /\+\s*₹6,500\s+gained/.test(txt)
       && /Best IPO win/.test(txt)
@@ -946,10 +948,83 @@ async function run() {
       /Listed Co/.test(collectText(afterRemoveTree)) && allotments.length === 2,
       'remaining allotments: ' + allotments.length);
 
-    // IpoDetails: Closed IPO CTA button
+    // IpoDetails: Closed IPO CTA button & Missing applicants WhatsApp reminder
     env.rt.reset();
+    let copiedMissingMsg = '';
+    env.win.navigator.clipboard = { writeText: async (t) => { copiedMissingMsg = t; } };
     const ipoClosedTree = renderNode(React.createElement(IpoDetails, { id: 'ipo-closed', navigate: () => {} }));
-    check('IpoDetails renders Record allotments CTA for Closed IPOs', /Record allotments/.test(collectText(ipoClosedTree)));
+    const ipoClosedTxt = collectText(ipoClosedTree);
+    check('IpoDetails renders Record allotments CTA for Closed IPOs', /Record allotments/.test(ipoClosedTxt));
+    check('IpoDetails compares active PANs vs applications and renders missing active PANs (excludes Inactive Venkat)',
+      /Did not apply\s*\(\s*1\s+active PAN\s*\)/.test(ipoClosedTxt) && /Copy WhatsApp reminder/.test(ipoClosedTxt),
+      ipoClosedTxt.slice(0, 400));
+    const copyMissBtn = findNodes(ipoClosedTree, n => n.tag === 'button' && /Copy WhatsApp reminder/.test(collectText(n)))[0];
+    await copyMissBtn.props.onClick();
+    check('IpoDetails Copy WhatsApp reminder copies formatted pending PAN list for missing active members',
+      /Closed Co/.test(copiedMissingMsg) && /1 PAN\): Asha/.test(copiedMissingMsg) && !/Venkat/.test(copiedMissingMsg),
+      copiedMissingMsg);
+
+    // Cross-IPO Consolidated Settlement: select specific pending IPOs & Copy summary
+    env.rt.reset();
+    const extraPool = { ipo: 'ipo-closed', status: 'Distributing', totalProfit: 800, stcg: 20, brokerage: 0, allotBonus: 0 };
+    const extraSettle = [
+      { id: 's3', ipo: 'ipo-closed', member: 'm1', category: 'Retail', pans: 1, amount: -400, bonusAmount: 0, status: 'Pending', date: null },
+      { id: 's4', ipo: 'ipo-closed', member: 'm2', category: 'Retail', pans: 1, amount: 400, bonusAmount: 0, status: 'Pending', date: null },
+    ];
+    pools.push(extraPool);
+    settlements.push(...extraSettle);
+    let copiedCombineWa = '';
+    env.win.navigator.clipboard = { writeText: async (t) => { copiedCombineWa = t; }, write: async () => {} };
+    const multiSettleTree = renderNode(React.createElement(SettlementLedger, { navigate: () => {}, id: 'ipo-listed' }));
+    const settleTogetherBtn = findNodes(multiSettleTree, n => n.tag === 'button' && /Settle together\s*\(\s*2\s*\)/.test(collectText(n)))[0];
+    check('SettlementLedger renders Settle together (2) when multiple active pools exist', !!settleTogetherBtn);
+    settleTogetherBtn.props.onClick();
+    const combineOpenTree = renderNode(React.createElement(SettlementLedger, { navigate: () => {}, id: 'ipo-listed' }));
+    const combineOpenTxt = collectText(combineOpenTree);
+    check('Combine mode shows IPO picker chips (LISTED + CLOSED) and combined totals (₹600 - ₹400 = ₹200 for Asha)',
+      /Select IPOs to settle together\s*\(\s*2\s+of\s+2\s*\)/.test(combineOpenTxt)
+      && /LISTED/.test(combineOpenTxt) && /CLOSED/.test(combineOpenTxt)
+      && /₹200/.test(combineOpenTxt),
+      combineOpenTxt.slice(0, 500));
+    const copyCombBtn = findNodes(combineOpenTree, n => n.tag === 'button' && /Copy summary/.test(collectText(n)))[0];
+    await copyCombBtn.props.onClick();
+    check('Combine mode Copy summary formats pending totals across selected IPOs',
+      /\*Combined Settlement/.test(copiedCombineWa) && /Asha:\s*₹200/.test(copiedCombineWa),
+      copiedCombineWa);
+    // Restore original pools & settlements before subsequent AdminPanel tests
+    pools.pop();
+    settlements.splice(2, 2);
+
+    // AdminPanel -> Members: Preview #/me as Member
+    env.rt.reset();
+    env.win.loadScriptOnce = async (src) => {
+      if (src === 'build/member.js' && !env.win.MemberSummary) {
+        vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'build', 'member.js'), 'utf8'), env.win, { filename: 'build/member.js' });
+      }
+    };
+    env.win.MemberAPI.adminPreviewSummary = async () => ({
+      name: 'Asha', login_holder: 'Asha Self', scope: 'family', is_head: true,
+      total_profit: 12000, paid_profit: 12000, pending_profit: 0, total_bonus: 500,
+      ipos_applied: 2, pans_applied: 2, allotments: 1, blocked_capital: 0, blocked_ipos: 0,
+      rank: 2, total_members: 3, next_rank_gap: 1500, solo_profit: 9000,
+      cat_split: [], open_ipos: [], cashflows: [], payouts: [], ipos: [],
+      pans: [{ pan_id: 'p1', holder: 'Asha Self', relation: 'Self', applied: 2, allotted: 1, bonus: 500, pool_share: 11500, total: 12000 }],
+    });
+    const prevAdminTree = renderNode(React.createElement(AdminPanel, {}));
+    findNodes(prevAdminTree, n => n.tag === 'button' && /Members \(/.test(collectText(n)))[0].props.onClick();
+    const prevMembersTree = renderNode(React.createElement(AdminPanel, {}));
+    const previewEyeBtns = findNodes(prevMembersTree, n => n.tag === 'button' && n.props.title === 'Preview #/me as member');
+    check('AdminPanel Members exposes Preview #/me eye button for members with active PANs', previewEyeBtns.length === 1);
+    await previewEyeBtns[0].props.onClick();
+    renderNode(React.createElement(AdminPanel, {}));
+    await env.rt.flushEffects();
+    const previewOpenTree = renderNode(React.createElement(AdminPanel, {}));
+    const previewOpenTxt = collectText(previewOpenTree);
+    check('Preview #/me modal opens read-only MemberSummary showing Asha\'s rank gap & PAN stats',
+      /Previewing\s+Asha\s*'s #\/me view/.test(previewOpenTxt)
+      && /₹1,500\s+behind #1/.test(previewOpenTxt)
+      && /₹12,000/.test(previewOpenTxt),
+      previewOpenTxt.slice(-500));
 
     // SettingsScreen: Unsaved changes indicator
     env.rt.reset();

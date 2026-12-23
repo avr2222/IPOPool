@@ -3343,6 +3343,26 @@ window.MemberAPI = {
       throw e;
     }
   },
+  adminPreviewSummary: async function (memberId, panId) {
+    var sentRate = poolSetting('idleRate');
+    var [, res] = await Promise.all([
+      loadPoolSettings(),
+      window.sb.rpc('admin_member_summary', { p_member_id: memberId, p_pan_id: panId || null, p_idle_rate: sentRate }),
+    ]);
+    if (res.error) throw res.error;
+    var freshRate = poolSetting('idleRate');
+    if (freshRate !== sentRate) {
+      var res2 = await window.sb.rpc('admin_member_summary', { p_member_id: memberId, p_pan_id: panId || null, p_idle_rate: freshRate });
+      if (res2.error) throw res2.error;
+      return res2.data;
+    }
+    return res.data;
+  },
+  adminPreviewIpoDetail: async function (memberId, ipoId, panId) {
+    var res = await window.sb.rpc('admin_member_ipo_detail', { p_member_id: memberId, p_ipo_id: ipoId, p_pan_id: panId || null });
+    if (res.error) throw res.error;
+    return res.data;
+  },
 };
 window.memberFnMissing = memberFnMissing;
 window.memberSessionDead = memberSessionDead;

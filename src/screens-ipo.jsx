@@ -30,6 +30,8 @@ function IpoDetails({ id, navigate }) {
   const [inspectMember, setInspectMember] = useState(null);
   const [appQuery, setAppQuery] = useState('');
   const [appFilter, setAppFilter] = useState('all');
+  const [copiedMissing, setCopiedMissing] = useState(false);
+  const [showMissingClosed, setShowMissingClosed] = useState(false);
   const aq = appQuery.trim().toLowerCase();
   const filteredAllots = allotsBase.filter(a => {
     if (appFilter === 'funded') { if (!D.fundingFor(a.appId).mode) return false; }
@@ -51,6 +53,47 @@ function IpoDetails({ id, navigate }) {
   // gave this page a different net profit than the Profit Pool screen.
   const poolNetProfit = window.groupNetProfit(allotsBase);
   const allottedCount = allots.filter(a => a.status === 'allotted').length;
+
+  // Missing active PANs (active pool PANs that have not applied to this IPO yet)
+  const appliedPanIds = new Set(allotsBase.map(a => a.pan));
+  const missingPans = (D.pans || [])
+    .filter(p => p.status !== 'Inactive' && !appliedPanIds.has(p.id))
+    .sort((a, b) => {
+      const ma = D.member(a.member)?.name || '';
+      const mb = D.member(b.member)?.name || '';
+      return ma.localeCompare(mb) || String(a.holder || '').localeCompare(String(b.holder || ''));
+    });
+  const missingByMember = (() => {
+    const map = {};
+    missingPans.forEach(p => {
+      const m = D.member(p.member) || { id: p.member, name: p.holder || 'Member', avatarHue: 180 };
+      if (!map[m.id]) map[m.id] = { member: m, pans: [] };
+      map[m.id].pans.push(p);
+    });
+    return Object.values(map).sort((a, b) => a.member.name.localeCompare(b.member.name));
+  })();
+  const missingReminderText = (() => {
+    if (!missingPans.length) return '';
+    const isUpcoming = ipo.status === 'Open' || ipo.status === 'Upcoming';
+    const names = missingByMember.map(g =>
+      g.pans.length === 1 && g.pans[0].holder === g.member.name
+        ? g.member.name
+        : `${g.member.name} (${g.pans.map(p => p.holder).join(', ')})`
+    );
+    const link = window.applyLinkFor ? `\nApply here: ${window.applyLinkFor(id)}` : '';
+    const header = `*${ipo.name}*${ipo.close ? ` · closes ${ipo.close}` : ''}`;
+    if (isUpcoming) {
+      return `${header}\nStill pending to apply (${missingPans.length} PAN${missingPans.length === 1 ? '' : 's'}): ${names.join(', ')}${link}`;
+    }
+    return `${header}\nDid not apply (${missingPans.length} PAN${missingPans.length === 1 ? '' : 's'}): ${names.join(', ')}`;
+  })();
+  const copyMissingReminder = async () => {
+    try {
+      await navigator.clipboard.writeText(missingReminderText);
+      setCopiedMissing(true);
+      setTimeout(() => setCopiedMissing(false), 1800);
+    } catch (e) { window.prompt('Copy reminder:', missingReminderText); }
+  };
 
   // Mirrors the ledger's CSV export. The button existed with no handler.
   const exportCSV = () => {
@@ -155,6 +198,63 @@ function IpoDetails({ id, navigate }) {
           </div>
         </Card>
       </div>
+
+      {/* Missing applicants + one-tap WhatsApp reminder */}
+      {missingPans.length > 0 && (() => {
+        const isLiveWindow = ipo.status === 'Open' || ipo.status === 'Upcoming';
+        const expanded = isLiveWindow || showMissingClosed;
+        return (
+          <Card pad={isLiveWindow ? 16 : 12} style={isLiveWindow ? { borderColor: 'var(--warn)', background: 'var(--surface)' } : undefined}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+                <Icon name="clock" size={16} color={isLiveWindow ? 'var(--warn)' : 'var(--ink-3)'} />
+                <div>
+                  <div style={{ fontSize: 13.5, fontWeight: 800 }}>
+                    {isLiveWindow ? 'Not yet applied' : 'Did not apply'} ({missingPans.length} active PAN{missingPans.length === 1 ? '' : 's'})
+                  </div>
+                  <div style={{ fontSize: 11.5, color: 'var(--ink-3)' }}>
+                    {missingByMember.length} member{missingByMember.length === 1 ? '' : 's'} · {allotsBase.length} of {allotsBase.length + missingPans.length} active PANs applied
+                  </div>
+                </div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <Button variant={isLiveWindow ? 'primary' : 'soft'} size="sm" icon={copiedMissing ? 'check' : 'copy'} onClick={copyMissingReminder}>
+                  {copiedMissing ? 'Copied reminder ✓' : 'Copy WhatsApp reminder'}
+                </Button>
+                {!isLiveWindow && (
+                  <button type="button" onClick={() => setShowMissingClosed(v => !v)}
+                    style={{ border: 'none', background: 'none', color: 'var(--brand)', fontSize: 12, fontWeight: 700, cursor: 'pointer', padding: '4px 6px' }}>
+                    {showMissingClosed ? 'Hide' : 'Show list'}
+                  </button>
+                )}
+              </div>
+            </div>
+            {expanded && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 7, marginTop: 12 }}>
+                {missingByMember.map(g => {
+                  const waHref = (g.member.phone && window.waReminder)
+                    ? window.waReminder(g.member.phone, `Hi ${g.member.name}, gentle reminder to apply for *${ipo.name}*${ipo.close ? ` (closes ${ipo.close})` : ''} with your pending PAN${g.pans.length > 1 ? 's' : ''} (${g.pans.map(p => p.holder).join(', ')}).${window.applyLinkFor ? ' ' + window.applyLinkFor(id) : ''}`)
+                    : '';
+                  return (
+                    <div key={g.member.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '5px 10px', borderRadius: 999, border: '1px solid var(--border)', background: 'var(--surface-2)', fontSize: 12 }}>
+                      <span style={{ fontWeight: 700, color: 'var(--ink)' }}>{g.member.name}</span>
+                      <span style={{ color: 'var(--ink-3)', fontSize: 11 }}>
+                        ({g.pans.length === 1 && g.pans[0].holder === g.member.name ? '1 PAN' : g.pans.map(p => p.holder).join(', ')})
+                      </span>
+                      {waHref && (
+                        <a href={waHref} target="_blank" rel="noopener noreferrer" title={`WhatsApp ${g.member.name}`}
+                          style={{ color: 'var(--profit)', fontWeight: 800, fontSize: 11, textDecoration: 'none', marginLeft: 2 }}>
+                          WA ›
+                        </a>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </Card>
+        );
+      })()}
 
       {/* Applied PANs + allotment results */}
       <Card pad={0}>

@@ -571,20 +571,35 @@ function SettlementLedger({ navigate, id }) {
     a.click();
   };
 
-  // ── Combined settlement across every open ("Distributing") pool ───────────────
-  // Several small IPOs each owing a member ₹15-45 is the common case for a
-  // family pool -- this rolls every PENDING row for a member, across every
-  // non-settled pool, into one figure/UPI-pay/mark-paid action instead of
-  // making the admin repeat the same small transfer per IPO. Not memoized --
-  // recomputed straight from D.settlements/D.pools each render (cheap at this
-  // pool's scale), and `combineTick` below forces a re-render after a
-  // combined mutation since mutating window.DB.settlements in place doesn't
-  // itself trigger one.
+  // ── Combined settlement across selected open ("Distributing") pools ───────────
+  // Several small IPOs each owing a member ₹15-45 (or offsetting across two
+  // IPOs) is common — this lets the admin pick any 2+ active pools (defaulting
+  // to all pools with pending rows) and net them into one combined transfer plan
+  // + one-tap payment batch instead of repeating transfers per IPO.
   const [combineMode, setCombineMode] = useState(false);
   const [combineTick, setCombineTick] = useState(0);   // eslint-disable-line no-unused-vars
+  const [copiedCombinedWa, setCopiedCombinedWa] = useState(false);
   const poolsWithPending = activeTabPools.filter(p => D.settlements.some(s => s.ipo === p.ipo && s.status === 'Pending'));
+  const [selectedCombineIpos, setSelectedCombineIpos] = useState(() =>
+    (poolsWithPending.length > 0 ? poolsWithPending : activeTabPools).map(p => p.ipo)
+  );
+  const activePoolIdSet = new Set(activeTabPools.map(p => p.ipo));
+  const selectedCombineList = selectedCombineIpos.filter(pid => activePoolIdSet.has(pid));
+  const combinePools = selectedCombineList.length > 0
+    ? activeTabPools.filter(p => selectedCombineList.includes(p.ipo))
+    : (poolsWithPending.length > 0 ? poolsWithPending : activeTabPools);
+  const toggleCombineIpo = (ipoId) => {
+    setSelectedCombineIpos(prev => {
+      const cur = prev.filter(id => activePoolIdSet.has(id));
+      if (cur.includes(ipoId)) {
+        if (cur.length <= 1) return cur; // keep at least 1 IPO selected
+        return cur.filter(id => id !== ipoId);
+      }
+      return [...cur, ipoId];
+    });
+  };
   const combinedRows = (() => {
-    const poolIds = new Set(activeTabPools.map(p => p.ipo));
+    const poolIds = new Set(combinePools.map(p => p.ipo));
     return D.settlements.filter(s => poolIds.has(s.ipo));
   })();
   const combinedPendingGroups = (() => {
@@ -608,16 +623,12 @@ function SettlementLedger({ navigate, id }) {
   const combinedPaid    = combinedRows.filter(r => r.status === 'Paid').reduce((s, r) => s + r.amount, 0);
 
   // Net positions are additive per member across independent pools, so summing
-  // each open IPO's own net position (computeNetPositionsForIpo, same math the
+  // each chosen IPO's own net position (computeNetPositionsForIpo, same math the
   // single-IPO view uses) and running the SAME greedy minimizer once over the
-  // combined totals gives the fewest transfers across all open IPOs together —
-  // not just the smallest transfers within each IPO separately, which is what
-  // running the per-IPO plan N times would otherwise leave you with (the same
-  // two people can end up paying each other in one IPO and getting paid back
-  // in another, when one combined transfer would have covered both).
+  // combined totals gives the fewest transfers across all chosen IPOs together.
   const combinedNetPositions = (() => {
     const totals = {};
-    activeTabPools.forEach(p => {
+    combinePools.forEach(p => {
       Object.entries(computeNetPositionsForIpo(p.ipo)).forEach(([mid, net]) => {
         totals[mid] = (totals[mid] || 0) + net;
       });
@@ -627,12 +638,30 @@ function SettlementLedger({ navigate, id }) {
   const combinedTransferPlan = greedyTransferPlan(combinedNetPositions);
 
   const settlePoolsIfComplete = async () => {
-    for (const p of activeTabPools) {
+    for (const p of combinePools) {
       const poolRows = D.settlements.filter(s => s.ipo === p.ipo);
       if (poolRows.length > 0 && poolRows.every(s => s.status === 'Paid')) {
         await D.mutations.markPoolSettled(p.ipo);
       }
     }
+  };
+
+  const copyCombinedSummary = async () => {
+    const ipoLabel = combinePools.map(p => D.ipo(p.ipo)?.short || p.ipo).join(' + ');
+    const lines = [
+      `*Combined Settlement · ${ipoLabel}*`,
+      `Pending total: ${f(combinedPending)} (${combinedPendingGroups.length} member${combinedPendingGroups.length === 1 ? '' : 's'})`,
+      '',
+      ...combinedPendingGroups.map(g => {
+        const m = D.member(g.member);
+        return `• ${m?.name || g.member}: ${f(g.pending)}${m?.upiId && g.pending > 0 ? ` (${m.upiId})` : ''}`;
+      }),
+    ].join('\n');
+    try {
+      await navigator.clipboard.writeText(lines);
+      setCopiedCombinedWa(true);
+      setTimeout(() => setCopiedCombinedWa(false), 1800);
+    } catch (e) { window.prompt('Copy combined summary:', lines); }
   };
 
   const [combineMarking, setCombineMarking] = useState(null);   // memberId being marked, or 'all'
@@ -678,11 +707,13 @@ function SettlementLedger({ navigate, id }) {
 
       {/* IPO switcher */}
       <div style={{ display: 'flex', gap: 8, overflowX: 'auto', paddingBottom: 2, alignItems: 'center' }}>
-        {poolsWithPending.length > 1 && (
+        {(poolsWithPending.length > 1 || activeTabPools.length > 1) && (
           <button onClick={() => setCombineMode(true)}
             style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 14px', borderRadius: 'var(--r-md)', flexShrink: 0, border: '1px solid', borderColor: combineMode ? 'var(--brand)' : 'var(--border)', background: combineMode ? 'var(--brand-tint)' : 'var(--surface)', cursor: 'pointer' }}>
             <Icon name="ledger" size={16} color={combineMode ? 'var(--brand)' : 'var(--ink-3)'} />
-            <span style={{ fontSize: 13, fontWeight: 700, color: combineMode ? 'var(--brand)' : 'var(--ink)' }}>Combine pending ({poolsWithPending.length})</span>
+            <span style={{ fontSize: 13, fontWeight: 700, color: combineMode ? 'var(--brand)' : 'var(--ink)' }}>
+              Settle together ({poolsWithPending.length > 0 ? poolsWithPending.length : activeTabPools.length})
+            </span>
           </button>
         )}
         {D.pools.length > 8 && (
@@ -729,16 +760,55 @@ function SettlementLedger({ navigate, id }) {
         </div>
       )}
 
-      {/* ── Combined settlement across every open pool ── */}
+      {/* ── Combined settlement across selected open pools ── */}
       {combineMode && (
         <>
+          <Card pad={14}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', marginBottom: 10 }}>
+              <div style={{ fontSize: 13, fontWeight: 800 }}>Select IPOs to settle together ({combinePools.length} of {activeTabPools.length})</div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                {poolsWithPending.length > 0 && (
+                  <button type="button" onClick={() => setSelectedCombineIpos(poolsWithPending.map(p => p.ipo))}
+                    style={{ border: 'none', background: 'none', color: 'var(--brand)', fontSize: 12, fontWeight: 700, cursor: 'pointer', padding: 0 }}>
+                    Pending only ({poolsWithPending.length})
+                  </button>
+                )}
+                <button type="button" onClick={() => setSelectedCombineIpos(activeTabPools.map(p => p.ipo))}
+                  style={{ border: 'none', background: 'none', color: 'var(--ink-2)', fontSize: 12, fontWeight: 700, cursor: 'pointer', padding: 0 }}>
+                  All active ({activeTabPools.length})
+                </button>
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap' }}>
+              {activeTabPools.map(p => {
+                const ip = D.ipo(p.ipo);
+                const checked = combinePools.some(cp => cp.ipo === p.ipo);
+                const pPend = D.settlements.filter(s => s.ipo === p.ipo && s.status === 'Pending').reduce((s, r) => s + r.amount, 0);
+                return (
+                  <button key={p.ipo} type="button" onClick={() => toggleCombineIpo(p.ipo)}
+                    style={{
+                      display: 'inline-flex', alignItems: 'center', gap: 6, padding: '6px 11px',
+                      borderRadius: 999, border: '1px solid', cursor: 'pointer',
+                      borderColor: checked ? 'var(--brand)' : 'var(--border)',
+                      background: checked ? 'var(--brand-tint)' : 'var(--surface)',
+                      color: checked ? 'var(--brand)' : 'var(--ink-2)',
+                      fontSize: 12, fontWeight: 700,
+                    }}>
+                    <span>{checked ? '✓' : '+'} {ip?.short || p.ipo}</span>
+                    {pPend !== 0 && <span className="num" style={{ fontSize: 11, opacity: 0.8 }}>{f(pPend, { compact: true })}</span>}
+                  </button>
+                );
+              })}
+            </div>
+          </Card>
+
           <div className="kpi-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(3,1fr)', gap: 14 }}>
             <Card pad={18}>
               <div style={{ fontSize: 12.5, color: 'var(--ink-2)', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 7 }}>
-                <Icon name="wallet" size={15} color={combinedTotal >= 0 ? 'var(--profit)' : 'var(--loss)'} /> Total across {activeTabPools.length} pools
+                <Icon name="wallet" size={15} color={combinedTotal >= 0 ? 'var(--profit)' : 'var(--loss)'} /> Total across {combinePools.length} pool{combinePools.length === 1 ? '' : 's'}
               </div>
               <div className="num" style={{ fontSize: 28, fontWeight: 800, color: combinedTotal >= 0 ? 'var(--profit)' : 'var(--loss)', margin: '8px 0 2px' }}>{f(combinedTotal)}</div>
-              <div style={{ fontSize: 12, color: 'var(--ink-3)' }}>{combinedRows.length} settlement rows · {activeTabPools.map(p => D.ipo(p.ipo).short).join(' · ')}</div>
+              <div style={{ fontSize: 12, color: 'var(--ink-3)' }}>{combinedRows.length} settlement rows · {combinePools.map(p => D.ipo(p.ipo).short).join(' · ')}</div>
             </Card>
             <Card pad={18}>
               <div style={{ fontSize: 12.5, color: 'var(--ink-2)', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 7 }}>
@@ -759,19 +829,22 @@ function SettlementLedger({ navigate, id }) {
           {combinedPendingGroups.length === 0 ? (
             <Card pad={28} style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
               <Icon name="check" size={26} color="var(--profit)" />
-              <div style={{ fontSize: 14.5, fontWeight: 800 }}>Nothing pending across these {activeTabPools.length} pools</div>
-              <div style={{ fontSize: 13, color: 'var(--ink-3)' }}>Every member is already settled in each open IPO.</div>
+              <div style={{ fontSize: 14.5, fontWeight: 800 }}>Nothing pending across {combinePools.length === 1 ? 'this pool' : `these ${combinePools.length} pools`}</div>
+              <div style={{ fontSize: 13, color: 'var(--ink-3)' }}>Every member is already settled in each selected IPO.</div>
             </Card>
           ) : (
             <Card pad={0}>
               <div style={{ padding: '14px 18px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
                 <div>
                   <div style={{ fontSize: 14.5, fontWeight: 800 }}>Combined distribution ledger</div>
-                  <div style={{ fontSize: 12, color: 'var(--ink-3)', marginTop: 2 }}>One pending total per member, summed across every open IPO</div>
+                  <div style={{ fontSize: 12, color: 'var(--ink-3)', marginTop: 2 }}>One pending total per member, summed across the selected IPOs</div>
                 </div>
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                   <input value={settleQuery} onChange={e => setSettleQuery(e.target.value)} placeholder="Search member…" aria-label="Search member"
                     style={{ width: 170, padding: '6px 10px', borderRadius: 'var(--r-sm)', border: '1px solid var(--border-strong)', background: 'var(--surface)', color: 'var(--ink)', fontSize: 12.5, outline: 'none' }} />
+                  <Button variant="soft" size="sm" icon={copiedCombinedWa ? 'check' : 'copy'} onClick={copyCombinedSummary}>
+                    {copiedCombinedWa ? 'Copied' : 'Copy summary'}
+                  </Button>
                   <Button variant="primary" size="sm" icon="check" onClick={() => setConfirmBulk('combined')}
                     style={{ opacity: combineMarking ? .7 : 1, pointerEvents: combineMarking ? 'none' : 'auto' }}>
                     {combineMarking === 'all' ? 'Marking…' : `Mark all paid (${combinedPendingGroups.length})`}
@@ -847,10 +920,10 @@ function SettlementLedger({ navigate, id }) {
               times, which can leave the same two people paying each other in
               one IPO and getting paid back in another. */}
           <TransferPlanCard D={D} f={f} transferPlan={combinedTransferPlan} netPositions={combinedNetPositions}
-            ipoName={`Combined (${activeTabPools.length} pools)`} fileSlug="combined"
-            title="Minimal transfer plan" subtitle={`Fewest transfers to settle all balances across ${activeTabPools.length} pools`}
+            ipoName={`Combined (${combinePools.map(p => D.ipo(p.ipo).short).join(' + ')})`} fileSlug="combined"
+            title="Minimal transfer plan" subtitle={`Fewest transfers to settle all balances across ${combinePools.length} selected pool${combinePools.length === 1 ? '' : 's'}`}
             naiveCount={combinedRows.filter(r => r.amount !== 0).length}
-            footnote="Net = allotted gain − STCG − charges − pool share, combined across every open IPO (each using its own finalized rates). Positive = owes others; negative = owed by others." />
+            footnote="Net = allotted gain − STCG − charges − pool share, combined across the selected IPOs (each using its own finalized rates). Positive = owes others; negative = owed by others." />
         </>
       )}
 

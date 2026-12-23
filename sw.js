@@ -7,7 +7,7 @@
 //     falling back to cache when offline.
 //   - Same-origin images & manifests: stale-while-revalidate.
 //   - Supabase API & other cross-origin APIs: network-only (never cached).
-const CACHE = 'ipo-pool-v91';
+const CACHE = 'ipo-pool-v92';
 
 const APP_ASSETS = [
   './',
