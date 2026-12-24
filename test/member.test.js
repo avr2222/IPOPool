@@ -964,7 +964,7 @@ async function run() {
       /Closed Co/.test(copiedMissingMsg) && /1 PAN\): Asha/.test(copiedMissingMsg) && !/Venkat/.test(copiedMissingMsg),
       copiedMissingMsg);
 
-    // Cross-IPO Consolidated Settlement: select specific pending IPOs & Copy summary
+    // Cross-IPO Consolidated Settlement: select specific pending IPOs, Copy summary & inline Via funding badges
     env.rt.reset();
     const extraPool = { ipo: 'ipo-closed', status: 'Distributing', totalProfit: 800, stcg: 20, brokerage: 0, allotBonus: 0 };
     const extraSettle = [
@@ -973,6 +973,14 @@ async function run() {
     ];
     pools.push(extraPool);
     settlements.push(...extraSettle);
+    const origBreakdown = env.win.DB.memberIpoBreakdown;
+    env.win.DB.memberIpoBreakdown = (ipoId, memberId) => {
+      const base = origBreakdown(ipoId, memberId);
+      if (ipoId === 'ipo-listed' && memberId === 'm1') {
+        return { ...base, backedSlices: [{ holderMemberName: 'Venkat', holderName: 'Venkat Self', category: 'Retail', amount: 300, selfFamily: false }] };
+      }
+      return base;
+    };
     let copiedCombineWa = '';
     env.win.navigator.clipboard = { writeText: async (t) => { copiedCombineWa = t; }, write: async () => {} };
     const multiSettleTree = renderNode(React.createElement(SettlementLedger, { navigate: () => {}, id: 'ipo-listed' }));
@@ -981,17 +989,19 @@ async function run() {
     settleTogetherBtn.props.onClick();
     const combineOpenTree = renderNode(React.createElement(SettlementLedger, { navigate: () => {}, id: 'ipo-listed' }));
     const combineOpenTxt = collectText(combineOpenTree);
-    check('Combine mode shows IPO picker chips (LISTED + CLOSED) and combined totals (₹600 - ₹400 = ₹200 for Asha)',
+    check('Combine mode shows IPO picker chips (LISTED + CLOSED), inline Via funding badge, and combined totals (₹600 - ₹400 = ₹200 for Asha)',
       /Select IPOs to settle together\s*\(\s*2\s+of\s+2\s*\)/.test(combineOpenTxt)
       && /LISTED/.test(combineOpenTxt) && /CLOSED/.test(combineOpenTxt)
+      && /Via funding\s*·\s*Venkat\s*₹300/.test(combineOpenTxt)
       && /₹200/.test(combineOpenTxt),
-      combineOpenTxt.slice(0, 500));
+      combineOpenTxt.slice(0, 600));
     const copyCombBtn = findNodes(combineOpenTree, n => n.tag === 'button' && /Copy summary/.test(collectText(n)))[0];
     await copyCombBtn.props.onClick();
     check('Combine mode Copy summary formats pending totals across selected IPOs',
       /\*Combined Settlement/.test(copiedCombineWa) && /Asha:\s*₹200/.test(copiedCombineWa),
       copiedCombineWa);
-    // Restore original pools & settlements before subsequent AdminPanel tests
+    // Restore original pools, settlements & memberIpoBreakdown before subsequent AdminPanel tests
+    env.win.DB.memberIpoBreakdown = origBreakdown;
     pools.pop();
     settlements.splice(2, 2);
 

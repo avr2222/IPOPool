@@ -602,6 +602,22 @@ function SettlementLedger({ navigate, id }) {
     const poolIds = new Set(combinePools.map(p => p.ipo));
     return D.settlements.filter(s => poolIds.has(s.ipo));
   })();
+  const fundingHintFor = (ipoId, memberId, categoryFilter = null) => {
+    if (!D.memberIpoBreakdown) return null;
+    const bd = D.memberIpoBreakdown(ipoId, memberId);
+    if (!bd) return null;
+    const backed = (bd.backedSlices || []).filter(b =>
+      (!categoryFilter || b.category === categoryFilter) && !b.selfFamily && b.amount !== 0
+    );
+    const sharedOut = (bd.ownApps || []).filter(a =>
+      (!categoryFilter || a.category === categoryFilter) && a.fundingMode
+    ).flatMap(a => (a.funders || []).filter(fn => !fn.isSelfFamily && fn.amount !== 0));
+    if (!backed.length && !sharedOut.length) return null;
+    const backedTotal = backed.reduce((s, b) => s + (b.amount || 0), 0);
+    const backedNames = Array.from(new Set(backed.map(b => b.holderMemberName || b.holderName).filter(Boolean)));
+    const sharedNames = Array.from(new Set(sharedOut.map(fn => fn.memberName || fn.holder).filter(Boolean)));
+    return { backedTotal, backedNames, sharedNames, hasFunding: backed.length > 0 || sharedOut.length > 0 };
+  };
   const combinedPendingGroups = (() => {
     const map = {};
     combinedRows.forEach(r => {
@@ -880,16 +896,57 @@ function SettlementLedger({ navigate, id }) {
                           </td>
                           <td style={{ padding: '12px 18px' }}>
                             <div style={{ fontSize: 12.5, color: 'var(--ink-2)', fontWeight: 600 }}>{ipoCount} IPO{ipoCount === 1 ? '' : 's'}</div>
-                            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
-                              {Object.entries(g.ipoAmounts).map(([ipoId, amt]) => (
-                                <button key={ipoId} type="button"
-                                  onClick={() => setInspectMember({ ipoId, memberId: g.member, category: null, ledgerAmount: amt })}
-                                  title="View individual PANs & funding breakdown"
-                                  style={{ border: '1px solid var(--border)', borderRadius: 999, background: 'var(--surface-2)', padding: '2px 8px', fontSize: 11, fontWeight: 600, color: 'var(--ink-2)', cursor: 'pointer' }}>
-                                  {D.ipo(ipoId)?.short} <span className="num" style={{ fontWeight: 700 }}>{f(amt, { compact: true })}</span> ›
-                                </button>
-                              ))}
-                            </div>
+                            {(() => {
+                              const ipoEntries = Object.entries(g.ipoAmounts);
+                              const ipoHints = {};
+                              let totalBacked = 0;
+                              const backedNamesSet = new Set();
+                              const sharedNamesSet = new Set();
+                              ipoEntries.forEach(([ipoId]) => {
+                                const fh = fundingHintFor(ipoId, g.member);
+                                if (!fh) return;
+                                ipoHints[ipoId] = fh;
+                                totalBacked += fh.backedTotal;
+                                fh.backedNames.forEach(n => backedNamesSet.add(n));
+                                fh.sharedNames.forEach(n => sharedNamesSet.add(n));
+                              });
+                              const backedNames = Array.from(backedNamesSet);
+                              const sharedNames = Array.from(sharedNamesSet);
+                              return (
+                                <>
+                                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
+                                    {ipoEntries.map(([ipoId, amt]) => {
+                                      const fh = ipoHints[ipoId];
+                                      return (
+                                        <button key={ipoId} type="button"
+                                          onClick={() => setInspectMember({ ipoId, memberId: g.member, category: null, ledgerAmount: amt })}
+                                          title="View individual PANs & funding breakdown"
+                                          style={{ border: '1px solid var(--border)', borderRadius: 999, background: 'var(--surface-2)', padding: '2px 8px', fontSize: 11, fontWeight: 600, color: 'var(--ink-2)', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                                          <span>{D.ipo(ipoId)?.short}</span>
+                                          <span className="num" style={{ fontWeight: 700 }}>{f(amt, { compact: true })}</span>
+                                          {fh && fh.hasFunding && <span style={{ color: 'var(--brand)', fontWeight: 700 }}>· funded</span>}
+                                          <span>›</span>
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                  {(backedNames.length > 0 || sharedNames.length > 0) && (
+                                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 5, alignItems: 'center' }}>
+                                      {backedNames.length > 0 && (
+                                        <Badge tone="brand" icon="groups" style={{ fontSize: 10 }}>
+                                          Via funding · {backedNames.join(', ')}{totalBacked !== 0 ? ` ${f(totalBacked, { compact: true })}` : ''}
+                                        </Badge>
+                                      )}
+                                      {sharedNames.length > 0 && (
+                                        <Badge tone="neutral" icon="groups" style={{ fontSize: 10 }}>
+                                          Shared w/ {sharedNames.join(', ')}
+                                        </Badge>
+                                      )}
+                                    </div>
+                                  )}
+                                </>
+                              );
+                            })()}
                           </td>
                           <td className="num" style={{ padding: '12px 18px', textAlign: 'right', fontWeight: 800, color: g.pending < 0 ? 'var(--loss)' : 'var(--ink)' }}>{f(g.pending)}</td>
                           <td style={{ padding: '12px 18px', textAlign: 'right' }}>
@@ -1086,6 +1143,7 @@ function SettlementLedger({ navigate, id }) {
                 // Prefer the live PAN-count (counts funding PANs too); fall back
                 // to the frozen value for a row the live payload no longer emits.
                 const panCount = livePansByRow[r.member + '|' + r.category] ?? r.pans;
+                const fh = fundingHintFor(selIpo, r.member, isSME ? null : r.category);
                 return (
                   <tr key={r.id} style={{ borderTop: '1px solid var(--border)' }}>
                     <td style={{ padding: '12px 18px' }}>
@@ -1100,6 +1158,20 @@ function SettlementLedger({ navigate, id }) {
                             <span style={{ color: 'var(--ink-3)', fontSize: 11 }}>›</span>
                           </div>
                           <div style={{ fontSize: 11.5, color: 'var(--ink-3)' }}>{m.email}</div>
+                          {fh && (fh.backedNames.length > 0 || fh.sharedNames.length > 0) && (
+                            <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 4 }}>
+                              {fh.backedNames.length > 0 && (
+                                <Badge tone="brand" icon="groups" style={{ fontSize: 10 }}>
+                                  Via funding · {fh.backedNames.join(', ')}{fh.backedTotal !== 0 ? ` ${f(fh.backedTotal, { compact: true })}` : ''}
+                                </Badge>
+                              )}
+                              {fh.sharedNames.length > 0 && (
+                                <Badge tone="neutral" icon="groups" style={{ fontSize: 10 }}>
+                                  Shared w/ {fh.sharedNames.join(', ')}
+                                </Badge>
+                              )}
+                            </div>
+                          )}
                         </div>
                       </button>
                     </td>
@@ -1184,6 +1256,7 @@ function SettlementLedger({ navigate, id }) {
             const catPerPan = catSummaries.find(d => d.cat === r.category)?.perPan || 0;
             const bonus = r.bonusAmount || (catBonusByMember[r.category] || {})[r.member] || 0;
             const panCount = livePansByRow[r.member + '|' + r.category] ?? r.pans;
+            const fh = fundingHintFor(selIpo, r.member, isSME ? null : r.category);
             return (
               <div key={r.id} style={{ borderTop: '1px solid var(--border)', padding: '14px 16px' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
@@ -1197,7 +1270,14 @@ function SettlementLedger({ navigate, id }) {
                         <span style={{ textDecoration: 'underline', textDecorationColor: 'var(--border-strong)', textUnderlineOffset: 3 }}>{m.name}</span>
                         <span style={{ color: 'var(--ink-3)', fontSize: 11, marginLeft: 4 }}>›</span>
                       </div>
-                      <div style={{ marginTop: 3 }}><Badge tone={catMeta.tone}>{catMeta.label}</Badge></div>
+                      <div style={{ marginTop: 3, display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center' }}>
+                        <Badge tone={catMeta.tone}>{catMeta.label}</Badge>
+                        {fh && fh.backedNames.length > 0 && (
+                          <Badge tone="brand" icon="groups" style={{ fontSize: 10 }}>
+                            Via funding · {fh.backedNames.join(', ')}{fh.backedTotal !== 0 ? ` ${f(fh.backedTotal, { compact: true })}` : ''}
+                          </Badge>
+                        )}
+                      </div>
                     </div>
                   </button>
                   <div style={{ textAlign: 'right', flexShrink: 0 }}>
