@@ -977,7 +977,7 @@ async function run() {
     env.win.DB.memberIpoBreakdown = (ipoId, memberId) => {
       const base = origBreakdown(ipoId, memberId);
       if (ipoId === 'ipo-listed' && memberId === 'm1') {
-        return { ...base, backedSlices: [{ holderMemberName: 'Venkat', holderName: 'Venkat Self', category: 'Retail', amount: 300, selfFamily: false }] };
+        return { ...base, backedSlices: [{ holderMemberName: 'Venkat', holderName: 'Venkat Self', category: 'Retail', amount: 300, fundedAmount: 200000, selfFamily: false }] };
       }
       return base;
     };
@@ -989,10 +989,10 @@ async function run() {
     settleTogetherBtn.props.onClick();
     const combineOpenTree = renderNode(React.createElement(SettlementLedger, { navigate: () => {}, id: 'ipo-listed' }));
     const combineOpenTxt = collectText(combineOpenTree);
-    check('Combine mode shows IPO picker chips (LISTED + CLOSED), inline Via funding badge, and combined totals (₹600 - ₹400 = ₹200 for Asha)',
+    check('Combine mode shows IPO picker chips (LISTED + CLOSED), inline Via funding badge with capital funded & profit, and combined totals (₹600 - ₹400 = ₹200 for Asha)',
       /Select IPOs to settle together\s*\(\s*2\s+of\s+2\s*\)/.test(combineOpenTxt)
       && /LISTED/.test(combineOpenTxt) && /CLOSED/.test(combineOpenTxt)
-      && /Via funding\s*·\s*Venkat\s*₹300/.test(combineOpenTxt)
+      && /Via funding\s*·\s*Venkat\s*·\s*₹2 L\s+funded\s*→\s*₹300\s+profit/.test(combineOpenTxt)
       && /₹200/.test(combineOpenTxt),
       combineOpenTxt.slice(0, 600));
     const copyCombBtn = findNodes(combineOpenTree, n => n.tag === 'button' && /Copy summary/.test(collectText(n)))[0];

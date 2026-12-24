@@ -224,7 +224,10 @@ function MemberIpoModal({ ipoId, memberId, category: initialCat, ledgerAmount, l
                           <span key={j}>
                             {j > 0 ? ' · ' : ' '}
                             <strong style={{ color: fn.isHolderPan ? 'var(--ink)' : 'var(--ink-2)' }}>{fn.holder}</strong>
-                            {' '}<span className="num">({f(fn.amount)})</span>
+                            {' '}
+                            <span className="num">
+                              ({fn.fundedAmount > 0 ? `${f(fn.fundedAmount, { compact: true })} funded · ` : ''}{f(fn.amount)})
+                            </span>
                           </span>
                         ))}
                       </div>
@@ -255,6 +258,9 @@ function MemberIpoModal({ ipoId, memberId, category: initialCat, ledgerAmount, l
                       </div>
                       <div style={{ fontSize: 11.5, color: 'var(--ink-3)', display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', marginTop: 3 }}>
                         <Badge tone="brand" icon="groups" style={{ fontSize: 10 }}>Via funding</Badge>
+                        {b.fundedAmount > 0 && (
+                          <span className="num" style={{ fontWeight: 700, color: 'var(--brand)' }}>{f(b.fundedAmount, { compact: true })} funded</span>
+                        )}
                         <span>Using {b.funderHolder}</span>
                         <Badge tone={cmeta.tone} style={{ fontSize: 10 }}>{catLabel(b.category)}</Badge>
                         <span>{FUNDING_LABELS[b.fundingMode] || b.fundingMode}</span>

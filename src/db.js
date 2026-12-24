@@ -1613,6 +1613,33 @@ function memberIpoBreakdown(ipoId, memberId) {
     var isFunded = !!(stored.length && (a.fundingMode === 'equal' || PROPORTIONAL[a.fundingMode]));
     var slices = contributorSlices(a, totalPoolShare, hp.member);
 
+    // Capital committed by each contributor (in rupees) using stored amount, %,
+    // or equal split of the application's lotValue * lots.
+    var appCapital = (ipo && ipo.lotValue ? ipo.lotValue : 0) * (a.lots || 1);
+    var capByKey = {};
+    if (isFunded) {
+      var cList = stored.map(function(c){
+        return { pan: c.pan || null, member: (c.pan && _panById[c.pan]) ? _panById[c.pan].member : c.member, amount: c.amount };
+      });
+      if (!cList.some(function(c){ return c.pan ? c.pan === a.pan : c.member === hp.member; })) {
+        cList.push({ pan: a.pan, member: hp.member, amount: null });
+      }
+      var capSumW = (a.fundingMode === 'equal')
+        ? cList.length
+        : cList.reduce(function(s, c){ return s + (c.amount > 0 ? c.amount : 0); }, 0);
+      cList.forEach(function(c) {
+        var k = String(c.pan || c.member);
+        var cap = 0;
+        if (a.fundingMode === 'amount' && c.amount != null) cap = Math.round(c.amount);
+        else if (a.fundingMode === 'percent' && appCapital > 0 && c.amount != null) cap = Math.round(appCapital * c.amount / 100);
+        else if (appCapital > 0 && capSumW > 0) {
+          var w = a.fundingMode === 'equal' ? 1 : (c.amount > 0 ? c.amount : 0);
+          cap = Math.round(appCapital * w / capSumW);
+        }
+        capByKey[k] = (capByKey[k] || 0) + cap;
+      });
+    }
+
     if (hp.member === memberId) {
       var holderSlice = 0;
       var holderMatched = false;
@@ -1637,6 +1664,7 @@ function memberIpoBreakdown(ipoId, memberId) {
           isHolderPan: s.pan ? s.pan === a.pan : s.memberId === memberId,
           isSelfFamily: s.memberId === memberId,
           amount: Math.round(s.amount || 0),
+          fundedAmount: capByKey[String(s.pan || s.memberId)] || 0,
         };
       }) : [];
 
@@ -1687,6 +1715,7 @@ function memberIpoBreakdown(ipoId, memberId) {
           funderPanId: s.pan || null,
           funderHolder: fp ? fp.holder : (_memberById[memberId] ? _memberById[memberId].name : ''),
           amount: Math.round(s.amount || 0),
+          fundedAmount: capByKey[String(s.pan || s.memberId)] || 0,
           selfFamily: hp.member === memberId,
         });
       });

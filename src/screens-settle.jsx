@@ -607,16 +607,29 @@ function SettlementLedger({ navigate, id }) {
     const bd = D.memberIpoBreakdown(ipoId, memberId);
     if (!bd) return null;
     const backed = (bd.backedSlices || []).filter(b =>
-      (!categoryFilter || b.category === categoryFilter) && !b.selfFamily && b.amount !== 0
+      (!categoryFilter || b.category === categoryFilter) && !b.selfFamily && (b.amount !== 0 || (b.fundedAmount || 0) > 0)
     );
     const sharedOut = (bd.ownApps || []).filter(a =>
       (!categoryFilter || a.category === categoryFilter) && a.fundingMode
-    ).flatMap(a => (a.funders || []).filter(fn => !fn.isSelfFamily && fn.amount !== 0));
+    ).flatMap(a => (a.funders || []).filter(fn => !fn.isSelfFamily && (fn.amount !== 0 || (fn.fundedAmount || 0) > 0)));
     if (!backed.length && !sharedOut.length) return null;
-    const backedTotal = backed.reduce((s, b) => s + (b.amount || 0), 0);
-    const backedNames = Array.from(new Set(backed.map(b => b.holderMemberName || b.holderName).filter(Boolean)));
-    const sharedNames = Array.from(new Set(sharedOut.map(fn => fn.memberName || fn.holder).filter(Boolean)));
-    return { backedTotal, backedNames, sharedNames, hasFunding: backed.length > 0 || sharedOut.length > 0 };
+    const backedTotal  = backed.reduce((s, b) => s + (b.amount || 0), 0);
+    const backedFunded = backed.reduce((s, b) => s + (b.fundedAmount || 0), 0);
+    const backedNames  = Array.from(new Set(backed.map(b => b.holderMemberName || b.holderName).filter(Boolean)));
+    const sharedTotal  = sharedOut.reduce((s, fn) => s + (fn.amount || 0), 0);
+    const sharedFunded = sharedOut.reduce((s, fn) => s + (fn.fundedAmount || 0), 0);
+    const sharedNames  = Array.from(new Set(sharedOut.map(fn => fn.memberName || fn.holder).filter(Boolean)));
+    return { backedTotal, backedFunded, backedNames, sharedTotal, sharedFunded, sharedNames, hasFunding: backed.length > 0 || sharedOut.length > 0 };
+  };
+  const fmtBackedLabel = (names, fundedAmt, profitAmt) => {
+    const cap = fundedAmt > 0 ? ` · ${f(fundedAmt, { compact: true })} funded` : '';
+    const pft = profitAmt !== 0 ? (fundedAmt > 0 ? ` → ${f(profitAmt, { compact: true })} profit` : ` ${f(profitAmt, { compact: true })}`) : '';
+    return `Via funding · ${names.join(', ')}${cap}${pft}`;
+  };
+  const fmtSharedLabel = (names, fundedAmt, profitAmt) => {
+    const cap = fundedAmt > 0 ? ` · ${f(fundedAmt, { compact: true })} funded` : '';
+    const pft = profitAmt !== 0 && fundedAmt > 0 ? ` → ${f(profitAmt, { compact: true })} profit` : '';
+    return `Shared w/ ${names.join(', ')}${cap}${pft}`;
   };
   const combinedPendingGroups = (() => {
     const map = {};
@@ -899,7 +912,8 @@ function SettlementLedger({ navigate, id }) {
                             {(() => {
                               const ipoEntries = Object.entries(g.ipoAmounts);
                               const ipoHints = {};
-                              let totalBacked = 0;
+                              let totalBacked = 0, totalBackedFunded = 0;
+                              let totalShared = 0, totalSharedFunded = 0;
                               const backedNamesSet = new Set();
                               const sharedNamesSet = new Set();
                               ipoEntries.forEach(([ipoId]) => {
@@ -907,6 +921,9 @@ function SettlementLedger({ navigate, id }) {
                                 if (!fh) return;
                                 ipoHints[ipoId] = fh;
                                 totalBacked += fh.backedTotal;
+                                totalBackedFunded += fh.backedFunded;
+                                totalShared += fh.sharedTotal;
+                                totalSharedFunded += fh.sharedFunded;
                                 fh.backedNames.forEach(n => backedNamesSet.add(n));
                                 fh.sharedNames.forEach(n => sharedNamesSet.add(n));
                               });
@@ -934,12 +951,12 @@ function SettlementLedger({ navigate, id }) {
                                     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 5, alignItems: 'center' }}>
                                       {backedNames.length > 0 && (
                                         <Badge tone="brand" icon="groups" style={{ fontSize: 10 }}>
-                                          Via funding · {backedNames.join(', ')}{totalBacked !== 0 ? ` ${f(totalBacked, { compact: true })}` : ''}
+                                          {fmtBackedLabel(backedNames, totalBackedFunded, totalBacked)}
                                         </Badge>
                                       )}
                                       {sharedNames.length > 0 && (
                                         <Badge tone="neutral" icon="groups" style={{ fontSize: 10 }}>
-                                          Shared w/ {sharedNames.join(', ')}
+                                          {fmtSharedLabel(sharedNames, totalSharedFunded, totalShared)}
                                         </Badge>
                                       )}
                                     </div>
@@ -1162,12 +1179,12 @@ function SettlementLedger({ navigate, id }) {
                             <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 4 }}>
                               {fh.backedNames.length > 0 && (
                                 <Badge tone="brand" icon="groups" style={{ fontSize: 10 }}>
-                                  Via funding · {fh.backedNames.join(', ')}{fh.backedTotal !== 0 ? ` ${f(fh.backedTotal, { compact: true })}` : ''}
+                                  {fmtBackedLabel(fh.backedNames, fh.backedFunded, fh.backedTotal)}
                                 </Badge>
                               )}
                               {fh.sharedNames.length > 0 && (
                                 <Badge tone="neutral" icon="groups" style={{ fontSize: 10 }}>
-                                  Shared w/ {fh.sharedNames.join(', ')}
+                                  {fmtSharedLabel(fh.sharedNames, fh.sharedFunded, fh.sharedTotal)}
                                 </Badge>
                               )}
                             </div>
@@ -1274,7 +1291,7 @@ function SettlementLedger({ navigate, id }) {
                         <Badge tone={catMeta.tone}>{catMeta.label}</Badge>
                         {fh && fh.backedNames.length > 0 && (
                           <Badge tone="brand" icon="groups" style={{ fontSize: 10 }}>
-                            Via funding · {fh.backedNames.join(', ')}{fh.backedTotal !== 0 ? ` ${f(fh.backedTotal, { compact: true })}` : ''}
+                            {fmtBackedLabel(fh.backedNames, fh.backedFunded, fh.backedTotal)}
                           </Badge>
                         )}
                       </div>
