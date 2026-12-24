@@ -437,14 +437,20 @@ function LinkComboModal({ D, currentIpoId, initialCombo, onClose, onSaved }) {
           </div>
 
           {previewSummary.length > 0 && (
-            <div style={{ padding: '10px 12px', borderRadius: 'var(--r-md)', background: 'var(--surface-2)', border: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: 5 }}>
+            <div style={{ padding: '10px 12px', borderRadius: 'var(--r-md)', background: 'var(--surface-2)', border: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: 6 }}>
               <div style={{ fontSize: 11, fontWeight: 800, color: 'var(--ink-3)', textTransform: 'uppercase', letterSpacing: '.04em' }}>Combined split preview</div>
               {previewSummary.map(s => (
-                <div key={s.category} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12.5, fontWeight: 700 }}>
-                  <span>{s.category}: {s.totalAllotted}/{s.totalApps} allotted</span>
-                  <span className="num" style={{ color: s.totalNet >= 0 ? 'var(--profit)' : 'var(--loss)' }}>
+                <div key={s.category} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12.5, fontWeight: 700 }}>
+                  <div>
+                    <span>{s.category}: {s.totalAllotted}/{s.totalApps} allotted</span>
+                    {s.totalCapital > 0 && (
+                      <span style={{ fontSize: 11.5, color: 'var(--ink-3)', fontWeight: 600 }}> · {f(s.totalCapital, { compact: true })} total</span>
+                    )}
+                  </div>
+                  <div className="num" style={{ color: s.totalNet >= 0 ? 'var(--profit)' : 'var(--loss)', textAlign: 'right' }}>
                     {f(s.totalNet)} ÷ {s.totalApps} = {f(s.perApp)}/app
-                  </span>
+                    {s.perLakh != null && <span style={{ fontSize: 11, color: 'var(--ink-3)', fontWeight: 700 }}> · {f(s.perLakh)}/₹1L</span>}
+                  </div>
                 </div>
               ))}
             </div>
@@ -538,6 +544,9 @@ function ProfitPooling({ navigate, id }) {
 
   // Per-category summary math. Combo categories pull combined net & per-app
   // share across all linked IPOs so Day 1 + Day 2 match to the rupee.
+  const ipoLotVal = (ipo && ipo.lotValue)
+    ? ipo.lotValue
+    : (ipo && ipo.lotSize && ipo.bandHigh ? Math.round(ipo.lotSize * ipo.bandHigh) : 0);
   const catData = categories.map(cat => {
     const catAllots = ipoAllots.filter(a => a.category === cat);
     const cr = window.ratesForCategory(sel, cat);
@@ -545,7 +554,13 @@ function ProfitPooling({ navigate, id }) {
     const comboSummary = isComboCat ? window.comboCategorySummary(combo, cat) : null;
     const effBrok = (isComboCat && !catAllots.some(a => a.status === 'allotted')) ? 0 : cr.brok;
     const math = window.PoolMath.category(catAllots, cr.stcg, effBrok, cr.bonus);
-    return { cat, catAllots, ...math, brok: effBrok, bonusRate: cr.bonus, comboSummary, memberShares: {}, memberBonuses: {} };
+    const catCapital = catAllots.reduce((s, a) => s + ipoLotVal * (a.lots || 1), 0);
+    const totalCapital = comboSummary ? comboSummary.totalCapital : catCapital;
+    const effNet = comboSummary ? comboSummary.totalNet : math.net;
+    const effApps = comboSummary ? comboSummary.totalApps : math.total;
+    const avgCapital = (effApps > 0 && totalCapital > 0) ? Math.round(totalCapital / effApps) : 0;
+    const perLakh = totalCapital > 0 ? Math.round((effNet / totalCapital) * 100000) : null;
+    return { cat, catAllots, ...math, brok: effBrok, bonusRate: cr.bonus, comboSummary, catCapital, totalCapital, avgCapital, perLakh, memberShares: {}, memberBonuses: {} };
   });
 
   // Your combined share across ALL categories (pool share + personal bonus)
@@ -904,21 +919,53 @@ function ProfitPooling({ navigate, id }) {
         </Button>
       </div>
 
-      {/* Linked combo pool banner */}
+      {/* Linked combo pool banner & combined estimation strip */}
       {combo && (
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '11px 16px', background: 'var(--brand-tint)', borderRadius: 'var(--r-md)', border: '1px solid var(--brand)', flexWrap: 'wrap' }}>
-          <div style={{ fontSize: 12.5, color: 'var(--ink-2)', lineHeight: 1.5 }}>
-            <strong style={{ color: 'var(--brand)' }}>Linked combo pool{combo.name ? ` · ${combo.name}` : ''}:</strong>{' '}
-            Combining {(combo.categories || []).join(', ')} across{' '}
-            <strong>{comboPeers.map(x => x.short).join(' + ')}</strong> so profits/losses split equally per application across all linked IPOs.
+        <Card pad={14} style={{ background: 'var(--brand-tint)', border: '1px solid var(--brand)', display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+            <div style={{ fontSize: 12.5, color: 'var(--ink-2)', lineHeight: 1.5 }}>
+              <strong style={{ color: 'var(--brand)' }}>Linked combo pool{combo.name ? ` · ${combo.name}` : ''}:</strong>{' '}
+              Combining {(combo.categories || []).join(', ')} across{' '}
+              <strong>{comboPeers.map(x => x.short).join(' + ')}</strong> so profits/losses split equally per application across all linked IPOs.
+            </div>
+            <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+              {comboPeers.filter(x => x.id !== sel).map(x => (
+                <Button key={x.id} variant="ghost" size="sm" onClick={() => setSel(x.id)}>Open {x.short} ›</Button>
+              ))}
+              <Button variant="ghost" size="sm" onClick={() => setLinkModalOpen(true)}>Edit link</Button>
+            </div>
           </div>
-          <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-            {comboPeers.filter(x => x.id !== sel).map(x => (
-              <Button key={x.id} variant="ghost" size="sm" onClick={() => setSel(x.id)}>Open {x.short} ›</Button>
-            ))}
-            <Button variant="ghost" size="sm" onClick={() => setLinkModalOpen(true)}>Edit link</Button>
-          </div>
-        </div>
+          {catData.filter(d => d.comboSummary && d.comboSummary.totalApps > 0).map(d => {
+            const cs = d.comboSummary;
+            const roiPct = cs.totalCapital > 0 ? +((cs.totalNet / cs.totalCapital) * 100).toFixed(2) : null;
+            return (
+              <div key={d.cat} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(125px, 1fr))', gap: 8, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
+                <div style={{ background: 'var(--surface)', borderRadius: 'var(--r-sm)', padding: '8px 10px', border: '1px solid var(--border)' }}>
+                  <div style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--ink-3)', textTransform: 'uppercase' }}>Combined {d.cat}</div>
+                  <div className="num" style={{ fontSize: 15.5, fontWeight: 800, marginTop: 2 }}>{cs.totalApps} applied</div>
+                  <div style={{ fontSize: 11, color: 'var(--ink-3)' }}>{cs.totalAllotted} allotted · {cs.perIpo.map(pi => `${D.ipo(pi.ipoId)?.short || ''}: ${pi.applied}`).join(' + ')}</div>
+                </div>
+                <div style={{ background: 'var(--surface)', borderRadius: 'var(--r-sm)', padding: '8px 10px', border: '1px solid var(--border)' }}>
+                  <div style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--ink-3)', textTransform: 'uppercase' }}>Total capital</div>
+                  <div className="num" style={{ fontSize: 15.5, fontWeight: 800, marginTop: 2 }}>{cs.totalCapital > 0 ? f(cs.totalCapital, { compact: true }) : '—'}</div>
+                  <div style={{ fontSize: 11, color: 'var(--ink-3)' }}>{cs.avgCapital > 0 ? `~${f(cs.avgCapital, { compact: true })} / app` : 'set lot value to estimate'}</div>
+                </div>
+                <div style={{ background: 'var(--surface)', borderRadius: 'var(--r-sm)', padding: '8px 10px', border: '1px solid var(--border)' }}>
+                  <div style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--ink-3)', textTransform: 'uppercase' }}>Profit / app</div>
+                  <div className="num" style={{ fontSize: 15.5, fontWeight: 800, color: cs.perApp >= 0 ? 'var(--profit)' : 'var(--loss)', marginTop: 2 }}>{f(cs.perApp)}</div>
+                  <div style={{ fontSize: 11, color: 'var(--ink-3)' }}>{f(cs.totalNet, { compact: true })} ÷ {cs.totalApps}</div>
+                </div>
+                <div style={{ background: 'var(--surface)', borderRadius: 'var(--r-sm)', padding: '8px 10px', border: '1px solid var(--border)' }}>
+                  <div style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--ink-3)', textTransform: 'uppercase' }}>Est. / ₹1 Lakh</div>
+                  <div className="num" style={{ fontSize: 15.5, fontWeight: 800, color: cs.perLakh > 0 ? 'var(--profit)' : cs.perLakh < 0 ? 'var(--loss)' : 'var(--ink)', marginTop: 2 }}>
+                    {cs.perLakh != null ? f(cs.perLakh) : '—'}
+                  </div>
+                  <div style={{ fontSize: 11, color: 'var(--ink-3)' }}>{roiPct != null ? `${roiPct >= 0 ? '+' : ''}${roiPct}% return` : 'per ₹1 L deployed'}</div>
+                </div>
+              </div>
+            );
+          })}
+        </Card>
       )}
 
       {/* Settled banner */}
@@ -1093,6 +1140,35 @@ function ProfitPooling({ navigate, id }) {
                 )}
               </div>
             </div>
+
+            {d.totalCapital > 0 && (
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 14, flexWrap: 'wrap', padding: '9px 20px', borderBottom: '1px solid var(--border)', background: 'var(--surface)', fontSize: 12 }}>
+                <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', alignItems: 'center', color: 'var(--ink-2)' }}>
+                  <span>
+                    Applied: <strong className="num" style={{ color: 'var(--ink)' }}>{cs ? cs.totalApps : d.total}</strong>
+                    {cs && <span style={{ color: 'var(--ink-3)' }}> ({cs.totalAllotted} allotted)</span>}
+                  </span>
+                  <span>
+                    Capital: <strong className="num" style={{ color: 'var(--ink)' }}>{f(d.totalCapital, { compact: true })}</strong>
+                    {d.avgCapital > 0 && <span style={{ color: 'var(--ink-3)' }}> (~{f(d.avgCapital, { compact: true })}/app)</span>}
+                  </span>
+                  {!isSME && (
+                    <span>
+                      Profit / app: <strong className="num" style={{ color: effPerPan >= 0 ? 'var(--profit)' : 'var(--loss)' }}>{f(effPerPan)}</strong>
+                    </span>
+                  )}
+                </div>
+                {d.perLakh != null && (
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, background: 'var(--surface-2)', padding: '3px 10px', borderRadius: 999, border: '1px solid var(--border)' }}>
+                    <span style={{ color: 'var(--ink-3)', fontWeight: 700 }}>Est. / ₹1 Lakh:</span>
+                    <strong className="num" style={{ color: d.perLakh > 0 ? 'var(--profit)' : d.perLakh < 0 ? 'var(--loss)' : 'var(--ink)' }}>{f(d.perLakh)}</strong>
+                    <span style={{ color: 'var(--ink-3)', fontSize: 11 }}>
+                      ({d.totalCapital > 0 ? `${(((cs ? cs.totalNet : d.net) / d.totalCapital) * 100) >= 0 ? '+' : ''}${(((cs ? cs.totalNet : d.net) / d.totalCapital) * 100).toFixed(2)}%` : '0%'})
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
 
             {!hasProfit ? (
               /* No profit generated in this category */

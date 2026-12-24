@@ -1500,8 +1500,9 @@ async function run() {
       categories: ['bHNI'],
     });
     const cs = env.win.comboCategorySummary(env.win.DB.comboFor('ipo-d1'), 'bHNI');
-    check('comboCategorySummary combines 6 Day-1 + 4 Day-2 bHNI apps (120000 ÷ 10 = 12000/app, zero fake Day-2 brokerage)',
-      cs.totalApps === 10 && cs.totalAllotted === 1 && cs.totalNet === 120000 && cs.perApp === 12000 && cs.totalBrok === 0,
+    check('comboCategorySummary combines 6 Day-1 + 4 Day-2 bHNI apps (120000 ÷ 10 = 12000/app, zero fake Day-2 brokerage, totalCapital & perLakh)',
+      cs.totalApps === 10 && cs.totalAllotted === 1 && cs.totalNet === 120000 && cs.perApp === 12000 && cs.totalBrok === 0
+      && cs.totalCapital === 680000 && cs.avgCapital === 68000 && cs.perLakh === 17647,
       JSON.stringify(cs));
 
     await env.win.DB.mutations.finalizeComboPayouts(comboId);
@@ -1519,9 +1520,16 @@ async function run() {
     const { ProfitPooling, SettlementLedger } = env.win;
     const poolTree = renderNode(React.createElement(ProfitPooling, { navigate: () => {}, id: 'ipo-d1' }));
     const poolTxt = collectText(poolTree);
-    check('ProfitPooling displays Linked combo pool banner, Combo (10 apps), and ₹12,000/app',
-      /Linked combo pool/.test(poolTxt) && /Combo \(\s*10\s+apps\)/.test(poolTxt) && /₹12,000/.test(poolTxt),
-      poolTxt.slice(0, 650));
+    check('ProfitPooling displays Linked combo pool banner, Combined bHNI capital & ₹/1L estimate, Combo (10 apps), and ₹12,000/app',
+      /Linked combo pool/.test(poolTxt)
+      && /Combo \(\s*10\s+apps\)/.test(poolTxt)
+      && /₹12,000/.test(poolTxt)
+      && /Combined\s+bHNI/.test(poolTxt)
+      && /Total capital/.test(poolTxt)
+      && /₹6\.80 L/.test(poolTxt)
+      && /Est\.\s*\/\s*₹1 Lakh/.test(poolTxt)
+      && /₹17,647/.test(poolTxt),
+      poolTxt.slice(0, 900));
 
     env.rt.reset();
     const settleTree = renderNode(React.createElement(SettlementLedger, { navigate: () => {}, id: 'ipo-d1' }));

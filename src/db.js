@@ -947,7 +947,7 @@ function ratesForCategory(ipoId, category) {
 // application in that category across all linked IPOs.
 function comboCategorySummary(combo, category) {
   var peerIds = (combo && combo.ipoIds) ? combo.ipoIds.slice() : [];
-  var totalNet = 0, totalGross = 0, totalStcg = 0, totalBrok = 0, totalBonus = 0;
+  var totalNet = 0, totalGross = 0, totalStcg = 0, totalBrok = 0, totalBonus = 0, totalCapital = 0;
   var allApps = [];
   var perIpo = [];
   peerIds.forEach(function(pid) {
@@ -956,17 +956,25 @@ function comboCategorySummary(combo, category) {
     var allottedCnt = catAllots.filter(function(a){ return a.status === 'allotted'; }).length;
     var effBrok = allottedCnt > 0 ? cr.brok : 0;
     var m = PoolMath.category(catAllots, cr.stcg, effBrok, cr.bonus);
-    totalNet   += m.net;
-    totalGross += m.gross;
-    totalStcg  += m.stcgAmt;
-    totalBrok  += effBrok;
-    totalBonus += m.bonusTotal;
-    perIpo.push({ ipoId: pid, applied: catAllots.length, allotted: allottedCnt, gross: m.gross, net: m.net, bonus: m.bonusTotal, stcg: m.stcgAmt, brok: effBrok });
+    var pidIpo = _ipoById[pid];
+    var pidLotVal = (pidIpo && pidIpo.lotValue)
+      ? pidIpo.lotValue
+      : (pidIpo && pidIpo.lotSize && pidIpo.bandHigh ? Math.round(pidIpo.lotSize * pidIpo.bandHigh) : 0);
+    var pidCapital = catAllots.reduce(function(s, a){ return s + pidLotVal * (a.lots || 1); }, 0);
+    totalNet     += m.net;
+    totalGross   += m.gross;
+    totalStcg    += m.stcgAmt;
+    totalBrok    += effBrok;
+    totalBonus   += m.bonusTotal;
+    totalCapital += pidCapital;
+    perIpo.push({ ipoId: pid, applied: catAllots.length, allotted: allottedCnt, capital: pidCapital, gross: m.gross, net: m.net, bonus: m.bonusTotal, stcg: m.stcgAmt, brok: effBrok });
     catAllots.forEach(function(a){ allApps.push(a); });
   });
   var totalApps = allApps.length;
   var totalAllotted = perIpo.reduce(function(s, x){ return s + x.allotted; }, 0);
   var perApp = totalApps > 0 ? Math.floor(totalNet / totalApps) : 0;
+  var avgCapital = (totalApps > 0 && totalCapital > 0) ? Math.round(totalCapital / totalApps) : 0;
+  var perLakh = totalCapital > 0 ? Math.round((totalNet / totalCapital) * 100000) : null;
   var rem = totalNet - perApp * totalApps;
   var sorted = allApps.slice().sort(function(a, b){ return cmpId(a.id, b.id); });
   var amountsByAllotId = {};
@@ -980,6 +988,9 @@ function comboCategorySummary(combo, category) {
     totalStcg: totalStcg,
     totalBrok: totalBrok,
     totalBonus: totalBonus,
+    totalCapital: totalCapital,
+    avgCapital: avgCapital,
+    perLakh: perLakh,
     totalApps: totalApps,
     totalAllotted: totalAllotted,
     perApp: perApp,
